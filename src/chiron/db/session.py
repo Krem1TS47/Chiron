@@ -13,9 +13,12 @@ _LOCAL_HOSTS = {"localhost", "127.0.0.1", "postgres", "::1"}
 
 
 def normalize_database_url(url: str) -> str:
-    """Accept Render-style postgres:// URLs and require SSL off localhost."""
-    if url.startswith("postgres://"):
-        url = "postgresql://" + url[len("postgres://") :]
+    """Accept postgres:// URLs, pin the psycopg2 driver, and require SSL off localhost."""
+    # SQLAlchemy 2.1 maps bare postgresql:// to psycopg 3; we ship psycopg2.
+    for prefix in ("postgres://", "postgresql://"):
+        if url.startswith(prefix):
+            url = "postgresql+psycopg2://" + url[len(prefix) :]
+            break
     parsed = urlparse(url)
     host = (parsed.hostname or "").lower()
     if host in _LOCAL_HOSTS:

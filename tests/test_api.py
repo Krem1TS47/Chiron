@@ -83,10 +83,15 @@ def test_dashboard_player_not_found():
     assert response.status_code == 404
 
 
-def test_normalize_database_url_render():
-    url = normalize_database_url("postgres://user:pass@dpg-abc.oregon-postgres.render.com/chiron")
-    assert url.startswith("postgresql://")
+def test_normalize_database_url_hosted():
+    url = normalize_database_url("postgres://user:pass@ep-abc.us-east-2.aws.neon.tech/chiron")
+    assert url.startswith("postgresql+psycopg2://")
     assert "sslmode=require" in url
+
+
+def test_normalize_database_url_keeps_explicit_driver():
+    url = normalize_database_url("postgresql+psycopg2://chiron:chiron@localhost/chiron")
+    assert url == "postgresql+psycopg2://chiron:chiron@localhost/chiron"
 
 
 def test_normalize_database_url_local():
@@ -94,3 +99,4 @@ def test_normalize_database_url_local():
     compose = normalize_database_url("postgresql://chiron:chiron@postgres:5432/chiron")
     assert "sslmode" not in local
     assert "sslmode" not in compose
+    assert local.startswith("postgresql+psycopg2://")

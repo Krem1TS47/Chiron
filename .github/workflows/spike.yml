@@ -1,0 +1,27 @@
+name: NBA Data Source Spike
+
+on:
+    workflow_dispatch:
+    push:
+        paths:
+            - scripts/spike_nba_fetch.py
+            - .github/workflows/spike.yml
+
+jobs:
+    spike:
+        runs-on: ubuntu-latest
+        timeout-minutes: 15
+        steps:
+            - uses: actions/checkout@v4
+
+            - uses: actions/setup-python@v5
+              with:
+                  python-version: "3.11"
+
+            - name: Install minimal dependencies
+              run: pip install nba_api curl_cffi pydantic pydantic-settings pyyaml
+
+            - name: Probe NBA endpoints from the runner
+              env:
+                  PYTHONPATH: src
+              run: python scripts/spike_nba_fetch.py
