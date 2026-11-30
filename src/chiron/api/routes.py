@@ -1,7 +1,10 @@
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from chiron.analysis.roster import MAX_PLAYERS, NoProjections, load_projections, summarize_roster
+from chiron.analysis.valuation import LeagueSettings
 from chiron.categories import PERCENTAGES, PROJECTED_STATS
 from chiron.db.models import PipelineMetadata, Player, PlayerProjection, ProjectionRun
 from chiron.db.session import get_db
@@ -102,3 +105,22 @@ def list_projections(
             row["inputs"] = projection.inputs
         players.append(row)
     return {"run": _run_summary(run), "players": players}
+
+
+class RosterRequest(BaseModel):
+    roster: list[int] = Field(min_length=1, max_length=MAX_PLAYERS, description="Player ids")
+    candidates: list[int] = Field(default_factory=list, max_length=MAX_PLAYERS)
+    teams: int = Field(default=12, ge=2, le=30)
+    roster_size: int = Field(default=13, ge=1, le=MAX_PLAYERS)
+
+
+@router.post("/analysis/roster")
+def analyze_roster(body: RosterRequest, db: Session = Depends(get_db)):
+    """Strong, punt and neutral categories for a roster, with the numbers behind each."""
+    try:
+        projections, run = load_projections(db)
+    except NoProjections as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    settings = LeagueSettings(teams=body.teams, roster_size=body.roster_size)
+    summary = summarize_roster(projections, run, body.roster, body.candidates, settings)
+    return summary.to_dict()

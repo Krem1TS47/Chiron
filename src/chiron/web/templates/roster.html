@@ -1,0 +1,128 @@
+{% extends "base.html" %}
+{% block title %}Roster · Chiron{% endblock %}
+{% block content %}
+<section class="hero">
+    <h1>Roster analysis</h1>
+    <p>Add your roster and the players available to you. Chiron sorts your eight categories into
+        strong, neutral and punt, and shows the numbers behind each one.</p>
+</section>
+
+{% if no_projections %}
+<p class="empty">No projections yet. Run the Refresh Data workflow.</p>
+{% else %}
+
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+
+<datalist id="players">
+    {% for label in labels %}<option value="{{ label }}">{% endfor %}
+</datalist>
+
+{% macro state_fields() %}
+<input type="hidden" name="roster" value="{{ roster_param }}">
+<input type="hidden" name="candidates" value="{{ candidates_param }}">
+<input type="hidden" name="teams" value="{{ settings.teams }}">
+<input type="hidden" name="roster_size" value="{{ settings.roster_size }}">
+{% endmacro %}
+
+<section class="forms">
+    <form method="get" action="/roster">
+        {{ state_fields() }}
+        <label>Add to roster
+            <input name="add_roster" list="players" placeholder="Player name" autocomplete="off">
+        </label>
+        <button type="submit">Add</button>
+    </form>
+    <form method="get" action="/roster">
+        {{ state_fields() }}
+        <label>Add a candidate
+            <input name="add_candidate" list="players" placeholder="Player name" autocomplete="off">
+        </label>
+        <button type="submit">Add</button>
+    </form>
+    <form method="get" action="/roster" class="league">
+        <input type="hidden" name="roster" value="{{ roster_param }}">
+        <input type="hidden" name="candidates" value="{{ candidates_param }}">
+        <label>Teams <input type="number" name="teams" min="2" max="30" value="{{ settings.teams }}"></label>
+        <label>Roster size <input type="number" name="roster_size" min="1" max="20" value="{{ settings.roster_size }}"></label>
+        <button type="submit">Update league</button>
+    </form>
+</section>
+
+{% macro player_table(players) %}
+<table>
+    <thead>
+        <tr>
+            <th>Player</th>
+            {% for c in categories %}<th class="num">{{ c }}</th>{% endfor %}
+            <th class="num">Value</th>
+            <th></th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for p in players %}
+        <tr>
+            <td>{{ p.full_name }} <span class="muted">{{ p.team_abbrev or "" }} {{ p.position or "" }}</span></td>
+            {% for c in categories %}
+            {% set v = p.by_category[c] %}
+            <td class="num {{ 'pos' if p.z[c] >= 0.5 else ('neg' if p.z[c] <= -0.5 else '') }}"
+                title="z {{ p.z[c] }}">
+                {%- if v is none %}—
+                {%- elif c in ('FG%', 'FT%') %}{{ "%.1f"|format(v * 100) }}
+                {%- else %}{{ "%.1f"|format(v) }}{% endif -%}
+            </td>
+            {% endfor %}
+            <td class="num">{{ "%+.1f"|format(p.z.total) }}</td>
+            <td><a href="{{ remove_url(p.player_id) }}">Remove</a></td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+{% endmacro %}
+
+<h2>Roster</h2>
+{% if summary.players %}
+{{ player_table(summary.players) }}
+<p class="muted">Per-game projections. Value is the sum of category z-scores against the rostered
+    pool; green and red cells are half a standard deviation or more above or below it.</p>
+{% else %}
+<p class="empty">No players yet. Add your roster above.</p>
+{% endif %}
+
+{% if summary.categories %}
+<h2>Categories</h2>
+<div class="labels">
+    <span class="chip strong">Strong: {{ summary.strong|join(", ") or "none" }}</span>
+    <span class="chip neutral">Neutral: {{ summary.neutral|join(", ") or "none" }}</span>
+    <span class="chip punt">Punt: {{ summary.punt|join(", ") or "none" }}</span>
+</div>
+<ul class="categories">
+    {% for c in summary.categories %}
+    <li class="{{ c.label }}">
+        <strong>{{ c.category }}</strong> <span class="muted">{{ c.label }} · score {{ "%+.2f"|format(c.score) }}</span>
+        <p>{{ c.explanation }}</p>
+    </li>
+    {% endfor %}
+</ul>
+{% endif %}
+
+<h2>Candidates</h2>
+{% if summary.candidates %}
+{{ player_table(summary.candidates) }}
+<p class="muted">Add and drop recommendations are the next step; for now, compare a candidate's
+    green and red cells with your categories above.</p>
+{% else %}
+<p class="empty">No candidates yet. Add the players available on your waiver wire.</p>
+{% endif %}
+
+{% if summary.unknown_ids %}
+<p class="error">No current projection for player ids {{ summary.unknown_ids|join(", ") }}.</p>
+{% endif %}
+
+{% if summary.players %}
+<h2>Assumptions</h2>
+<ul class="assumptions">
+    {% for a in summary.assumptions %}<li>{{ a }}</li>{% endfor %}
+</ul>
+{% endif %}
+{% endif %}
+{% endblock %}

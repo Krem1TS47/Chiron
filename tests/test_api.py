@@ -73,6 +73,8 @@ def test_players_listed():
 def test_projections_404_before_first_run():
     assert client.get("/api/v1/projections").status_code == 404
     assert client.get("/api/v1/projections/run").status_code == 404
+    assert client.post("/api/v1/analysis/roster", json={"roster": [1]}).status_code == 404
+    assert b"No projections yet" in client.get("/roster").content
 
 
 def test_projections_listed_with_percentages():
@@ -137,3 +139,93 @@ def test_normalize_database_url_local():
     assert "sslmode" not in local
     assert "sslmode" not in compose
     assert local.startswith("postgresql+psycopg2://")
+
+
+def _seed_projections(n=60):
+    """A fresh current run with n synthetic players; returns their ids."""
+    from sqlalchemy import update
+
+    from tests.test_analysis import make_projections
+
+    df = make_projections(n=n, seed=3)
+    df.index = df.index + 50_000
+    session = TestingSessionLocal()
+    session.execute(update(ProjectionRun).values(is_current=False))
+    run = ProjectionRun(
+        run_id="analysis",
+        as_of_date=date(2026, 11, 30),
+        season="2026-27",
+        model_version=1,
+        horizon_games=10,
+        status="completed",
+        is_current=True,
+    )
+    session.add(run)
+    session.flush()
+    for pid, row in df.iterrows():
+        session.merge(Player(id=int(pid), full_name=row.full_name, team_abbrev="T", position="G"))
+        session.add(
+            PlayerProjection(
+                projection_run_id=run.id,
+                player_id=int(pid),
+                games_season=10,
+                games_prev_season=60,
+                last_game_date=date(2026, 11, 28),
+                **{s: float(row[s]) for s in PROJECTED},
+            )
+        )
+    session.commit()
+    session.close()
+    return [int(i) for i in df.index]
+
+
+PROJECTED = (
+    "minutes", "points", "rebounds", "assists", "steals", "blocks", "fg3_made",
+    "fg_made", "fg_attempted", "ft_made", "ft_attempted",
+)  # fmt: skip
+
+
+def test_analyze_roster_api():
+    ids = _seed_projections()
+    response = client.post(
+        "/api/v1/analysis/roster",
+        json={"roster": ids[:8], "candidates": [ids[9]], "teams": 4, "roster_size": 10},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["categories"]) == 8
+    assert sorted(body["strong"] + body["neutral"] + body["punt"]) == sorted(
+        c["category"] for c in body["categories"]
+    )
+    assert body["candidates"][0]["player_id"] == ids[9]
+    assert body["settings"] == {"teams": 4, "roster_size": 10}
+    assert client.post("/api/v1/analysis/roster", json={"roster": []}).status_code == 422
+
+
+def test_roster_page_adds_and_removes_players_through_the_url():
+    ids = _seed_projections()
+    first = client.get("/roster", params={"add_roster": "Player 0 (T)"}, follow_redirects=False)
+    assert first.status_code == 303
+    assert f"roster={ids[0]}" in first.headers["location"]
+
+    second = client.get(
+        "/roster",
+        params={"roster": str(ids[0]), "add_candidate": "player 1"},  # names match loosely
+        follow_redirects=False,
+    )
+    assert f"candidates={ids[1]}" in second.headers["location"]
+
+    unknown = client.get("/roster", params={"add_roster": "Nobody"}, follow_redirects=False)
+    assert "error=" in unknown.headers["location"]
+
+    page = client.get(
+        "/roster", params={"roster": ",".join(map(str, ids[:5])), "candidates": str(ids[6])}
+    )
+    assert page.status_code == 200
+    assert b"Strong:" in page.content and b"Assumptions" in page.content
+    assert b"Player 6" in page.content
+
+    removed = client.get(
+        "/roster", params={"roster": f"{ids[0]},{ids[1]}", "remove": ids[0]}, follow_redirects=False
+    )
+    assert f"roster={ids[1]}" in removed.headers["location"]

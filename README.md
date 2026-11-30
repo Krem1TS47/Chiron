@@ -92,6 +92,27 @@ projected as makes and attempts, because a team's percentage is total makes over
   `pruned`.
 - If you change features, targets or model settings, bump `MODEL_VERSION`. It is recorded on each run.
 
+### Roster analysis
+
+The **Roster** page (`/roster`) lets you enter your roster and the candidates available to you by
+name. The lists live in the page URL, so there is no account and nothing is stored; bookmark or
+share the link to keep a roster.
+
+- **Player values** (`analysis/valuation.py`): each player's projected per-game number in each
+  category is turned into a z-score against the pool a league would roster: the top
+  `teams x roster size` players (default 12 x 13) by total value. Only players who have played
+  this season are in the pool. FG% and FT% are valued by impact, `(player % - pool %) x attempts`,
+  so volume counts.
+- **Category summary** (`analysis/roster.py`): a roster's score in a category is the sum of its
+  players' z-scores divided by the square root of the roster size. That converts to the share of
+  same-size rosters from the pool it beats. **Strong** means better than 75% of them, **punt**
+  worse than 75%, and **neutral** anything in between.
+- **Explanations** are built only from the numbers returned with them: the roster's per-game total
+  or percentage, the average roster's, the estimated share it beats, and the players who help or
+  hurt most. The page and API list the assumptions behind them (per game played, no injuries or
+  schedule, the pool definition).
+- Candidates are shown with the same per-category values. Add and drop recommendations come next.
+
 ## Quick Start
 
 ```bash
@@ -132,6 +153,8 @@ Builds run `pip check`, so a stale lock fails the build.
 | GET | `/api/v1/pipeline/status` | Last run of each pipeline |
 | GET | `/api/v1/projections` | Current per-game projections (`?player_id=`, `?include_inputs=true`) |
 | GET | `/api/v1/projections/run` | Current run: method per stat and backtest results |
+| GET | `/roster` | Roster page: enter a roster and candidates, see the category summary |
+| POST | `/api/v1/analysis/roster` | Category summary for `{"roster": [ids], "candidates": [ids], "teams", "roster_size"}` |
 
 ## Deployment
 
@@ -150,6 +173,7 @@ Builds run `pip check`, so a stale lock fails the build.
 src/chiron/
 ├── ingestion/    # sportsdataverse download, validation, mirror load, table rebuild, freshness
 ├── projections/  # features, baseline, per-stat models and backtest, projection runs
+├── analysis/     # player values against the rostered pool, roster category summary
 ├── categories.py # the eight categories and the stats behind them
 ├── db/           # SQLAlchemy models and session
 ├── api/          # FastAPI app and JSON routes
