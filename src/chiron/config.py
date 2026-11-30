@@ -1,3 +1,4 @@
+import os
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
@@ -6,7 +7,28 @@ import yaml
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_ROOT_MARKER = Path("config") / "feature_definitions.yaml"
+
+
+def find_project_root(cwd: Path | None = None) -> Path:
+    """Locate the directory holding config/, powerbi/ and alembic/.
+
+    A non-editable install (Docker, Render) puts this module in site-packages, so
+    its own location says nothing about where the repo files are. Check CHIRON_ROOT,
+    then the working directory and its parents, then the source checkout. Falls back
+    to the working directory so reading a missing file fails loudly at the call site.
+    """
+    env_root = os.environ.get("CHIRON_ROOT")
+    if env_root:
+        return Path(env_root).resolve()
+    cwd = (cwd or Path.cwd()).resolve()
+    for candidate in (cwd, *cwd.parents, Path(__file__).resolve().parents[2]):
+        if (candidate / _ROOT_MARKER).is_file():
+            return candidate
+    return cwd
+
+
+PROJECT_ROOT = find_project_root()
 CONFIG_DIR = PROJECT_ROOT / "config"
 
 
@@ -67,10 +89,18 @@ def get_settings() -> Settings:
     return Settings()
 
 
+def sdv_season(nba_season: str) -> int:
+    """Map an NBA season string to the sportsdataverse season year, e.g. 2026-27 -> 2027."""
+    start, sep, end = nba_season.partition("-")
+    if not (sep and len(start) == 4 and start.isdigit() and len(end) == 2 and end.isdigit()):
+        raise ValueError(f"Expected a season like '2026-27', got {nba_season!r}")
+    if (int(start) + 1) % 100 != int(end):
+        raise ValueError(f"Season years are not consecutive: {nba_season!r}")
+    return int(start) + 1
+
+
 @lru_cache
 def get_feature_config() -> dict:
     config_path = CONFIG_DIR / "feature_definitions.yaml"
-    if not config_path.exists():
-        return {}
     with config_path.open(encoding="utf-8") as f:
         return yaml.safe_load(f) or {}

@@ -1,10 +1,14 @@
-FROM python:3.11-slim
+FROM python:3.11.18-slim
 
 WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libpq-dev gcc libgl1 libglib2.0-0 libgomp1 \
     && rm -rf /var/lib/apt/lists/*
+
+# Install pinned dependencies first so this layer is cached across code changes.
+COPY requirements.lock .
+RUN pip install --no-cache-dir -r requirements.lock
 
 COPY pyproject.toml .
 COPY src ./src
@@ -13,7 +17,7 @@ COPY alembic ./alembic
 COPY alembic.ini .
 COPY powerbi ./powerbi
 
-RUN pip install --no-cache-dir .
+RUN pip install --no-cache-dir --no-deps . && pip check
 RUN python -c "import xgboost, sklearn, cv2, curl_cffi"
 
 ENV PYTHONUNBUFFERED=1
