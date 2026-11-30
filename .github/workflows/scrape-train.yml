@@ -23,7 +23,7 @@ jobs:
             - name: Require hosted DATABASE_URL
               run: |
                   if [ -z "$DATABASE_URL" ]; then
-                    echo "Set the DATABASE_URL GitHub secret to the Render Postgres external URL."
+                    echo "::error::Set the DATABASE_URL GitHub secret to the Neon Postgres connection string."
                     exit 1
                   fi
 
@@ -31,6 +31,32 @@ jobs:
               run: |
                   docker compose build migrate
                   docker compose --profile pipeline build pipeline
+
+            - name: Check database connection
+              run: |
+                  docker compose run --no-deps --rm --entrypoint python migrate -c "
+                  import sys, time
+                  from sqlalchemy import create_engine, text
+                  from chiron.config import get_settings
+                  from chiron.db.session import normalize_database_url
+
+                  engine = create_engine(
+                      normalize_database_url(get_settings().database_url),
+                      connect_args={'connect_timeout': 15},
+                  )
+                  # Neon suspends idle databases; the first connect wakes it.
+                  for attempt in range(1, 4):
+                      try:
+                          with engine.connect() as conn:
+                              conn.execute(text('SELECT 1'))
+                          print('Database reachable')
+                          sys.exit(0)
+                      except Exception as exc:
+                          print(f'Connect attempt {attempt}/3 failed: {exc}')
+                          time.sleep(5 * attempt)
+                  print('::error::Cannot reach DATABASE_URL. Check the secret and that the Neon project still exists.')
+                  sys.exit(1)
+                  "
 
             - name: Run migrations
               run: docker compose run --no-deps --rm migrate

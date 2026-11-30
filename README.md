@@ -111,7 +111,7 @@ CV features from shot charts:
 
 Required secrets for cloud pipeline:
 
-- `DATABASE_URL` — when using external Postgres
+- `DATABASE_URL` — Neon Postgres connection string (also set on the Render web service)
 
 ## Project Structure
 
