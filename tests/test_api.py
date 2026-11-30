@@ -1,4 +1,5 @@
 from datetime import date
+from urllib.parse import unquote
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -229,3 +230,51 @@ def test_roster_page_adds_and_removes_players_through_the_url():
         "/roster", params={"roster": f"{ids[0]},{ids[1]}", "remove": ids[0]}, follow_redirects=False
     )
     assert f"roster={ids[1]}" in removed.headers["location"]
+
+
+def test_analyze_roster_api_recommends_and_punts():
+    ids = _seed_projections()
+    body = client.post(
+        "/api/v1/analysis/roster",
+        json={"roster": ids[-10:], "candidates": ids[:20], "teams": 4, "roster_size": 10,
+              "punts": ["FT%"]},
+    ).json()  # fmt: skip
+    assert body["punts"] == ["FT%"] and body["counted_categories"] == 7
+    assert body["recommendations"], "a 60-player pool has better players than the last 10"
+    rec = body["recommendations"][0]
+    assert rec["drop"]["player_id"] in ids[-10:] and rec["gain"] > 0
+    bad = {"roster": ids[:3], "punts": ["TO"]}
+    assert client.post("/api/v1/analysis/roster", json=bad).status_code == 422
+
+
+def test_roster_page_shows_recommendations_and_makes_the_move():
+    ids = _seed_projections()
+    params = {
+        "roster": ",".join(map(str, ids[-10:])),
+        "candidates": ",".join(map(str, ids[:20])),
+        "teams": 4,
+        "roster_size": 10,
+        "punt": ["FT%", "BLK"],
+    }
+    page = client.get("/roster", params=params)
+    assert page.status_code == 200
+    assert b"Make this move" in page.content and b"expected category wins" in page.content
+    assert b"punting BLK, FT%" in page.content
+    assert page.content.count(b'name="punt" value="FT%" checked') == 1
+
+    body = client.post(
+        "/api/v1/analysis/roster",
+        json={"roster": ids[-10:], "candidates": ids[:20], "teams": 4, "roster_size": 10,
+              "punts": ["FT%", "BLK"]},
+    ).json()  # fmt: skip
+    rec = body["recommendations"][0]
+    add, drop = rec["add"]["player_id"], rec["drop"]["player_id"]
+    moved = client.get(
+        "/roster", params={**params, "swap": f"{add}:{drop}"}, follow_redirects=False
+    )
+    assert moved.status_code == 303
+    location = unquote(moved.headers["location"])
+    roster = location.split("roster=")[1].split("&")[0].split(",")
+    assert str(add) in roster and str(drop) not in roster
+    assert str(add) not in location.split("candidates=")[1].split("&")[0].split(",")
+    assert "punt=BLK" in location and "punt=FT%" in location

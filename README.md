@@ -111,7 +111,18 @@ share the link to keep a roster.
   or percentage, the average roster's, the estimated share it beats, and the players who help or
   hurt most. The page and API list the assumptions behind them (per game played, no injuries or
   schedule, the pool definition).
-- Candidates are shown with the same per-category values. Add and drop recommendations come next.
+- **Add and drop recommendations** (`analysis/recommend.py`): swaps are ranked by expected
+  category wins, the sum over counted categories of the share of rosters beaten, used as the
+  chance of winning that category against a typical opponent. Because the share flattens out at
+  both ends, little is gained by adding to a category the roster already dominates or is far
+  behind in. Every candidate is tried against every drop; each candidate is shown with its best
+  drop if that raises expected wins by at least 0.01, and the top five are listed. Each one gives
+  the change in expected wins, the gains and costs per category (per-game totals or percentages,
+  and share of rosters beaten), and tradeoffs such as a category changing label. **Make this
+  move** applies the swap to the roster in the URL.
+- **Punts**: categories you punt on purpose are left out of expected wins, so a recommendation
+  never trades for them; changes to them are still listed as tradeoffs. Punting all eight is
+  ignored.
 
 ## Quick Start
 
@@ -153,8 +164,8 @@ Builds run `pip check`, so a stale lock fails the build.
 | GET | `/api/v1/pipeline/status` | Last run of each pipeline |
 | GET | `/api/v1/projections` | Current per-game projections (`?player_id=`, `?include_inputs=true`) |
 | GET | `/api/v1/projections/run` | Current run: method per stat and backtest results |
-| GET | `/roster` | Roster page: enter a roster and candidates, see the category summary |
-| POST | `/api/v1/analysis/roster` | Category summary for `{"roster": [ids], "candidates": [ids], "teams", "roster_size"}` |
+| GET | `/roster` | Roster page: enter a roster, candidates and punts; see the category summary and add and drop recommendations |
+| POST | `/api/v1/analysis/roster` | Category summary and recommendations for `{"roster": [ids], "candidates": [ids], "teams", "roster_size", "punts": ["FT%", ...]}` |
 
 ## Deployment
 
@@ -173,7 +184,7 @@ Builds run `pip check`, so a stale lock fails the build.
 src/chiron/
 ├── ingestion/    # sportsdataverse download, validation, mirror load, table rebuild, freshness
 ├── projections/  # features, baseline, per-stat models and backtest, projection runs
-├── analysis/     # player values against the rostered pool, roster category summary
+├── analysis/     # player values, roster category summary, add and drop recommendations
 ├── categories.py # the eight categories and the stats behind them
 ├── db/           # SQLAlchemy models and session
 ├── api/          # FastAPI app and JSON routes

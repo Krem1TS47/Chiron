@@ -4,8 +4,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from chiron.analysis import recommend
 from chiron.analysis import roster as roster_mod
-from chiron.analysis.roster import NEUTRAL, PUNT, STRONG, summarize_roster
+from chiron.analysis.roster import summarize_roster
+from chiron.analysis.scoring import NEUTRAL, PUNT, STRONG, label_for
 from chiron.analysis.valuation import LeagueSettings, build_pool, raw_values, z_scores
 from chiron.categories import CATEGORIES
 from chiron.db.models import ProjectionRun
@@ -105,9 +107,9 @@ def test_roster_of_poor_free_throw_shooters_is_a_ft_punt():
 
 
 def test_labels_follow_the_percentile_thresholds():
-    assert roster_mod._label(0.80) == STRONG
-    assert roster_mod._label(0.50) == NEUTRAL
-    assert roster_mod._label(0.20) == PUNT
+    assert label_for(0.80) == STRONG
+    assert label_for(0.50) == NEUTRAL
+    assert label_for(0.20) == PUNT
 
 
 def test_extreme_standings_read_naturally():
@@ -129,3 +131,95 @@ def test_inputs_are_cleaned():
 def test_empty_roster_has_no_categories():
     summary = summarize_roster(make_projections(), RUN, [], settings=SMALL)
     assert summary.categories == [] and summary.to_dict()["strong"] == []
+
+
+def _weakest(df, n=SMALL.roster_size):
+    z = z_scores(df, build_pool(df, SMALL))
+    return [int(i) for i in z["total"].nsmallest(n).index], z
+
+
+def test_a_clearly_better_candidate_is_recommended_for_the_best_drop():
+    df = make_projections()
+    roster_ids, z = _weakest(df)
+    best = int(z["total"].idxmax())
+    summary = summarize_roster(df, RUN, roster_ids, candidate_ids=[best], settings=SMALL)
+    (rec,) = summary.recommendations
+    assert rec.add["player_id"] == best and rec.gain >= recommend.MIN_GAIN
+    assert rec.expected_wins_before == pytest.approx(summary.expected_wins, abs=1e-3)
+
+    # The chosen drop is the one that leaves the most expected wins.
+    def wins_after(drop):
+        swapped = [best if i == drop else i for i in roster_ids]
+        return summarize_roster(df, RUN, swapped, settings=SMALL).expected_wins
+
+    chosen = wins_after(rec.drop["player_id"])
+    assert chosen == pytest.approx(rec.expected_wins_after, abs=1e-3)
+    assert all(wins_after(d) <= chosen + 1e-9 for d in roster_ids)
+
+    assert rec.explanation.startswith(f"Add Player {best - 1000}, drop ")
+    assert (
+        f"{rec.expected_wins_before:.2f} to {rec.expected_wins_after:.2f} of 8" in rec.explanation
+    )
+    assert rec.gains and rec.gains[0] in rec.explanation
+
+
+def test_candidates_that_do_not_help_are_not_recommended():
+    df = make_projections()
+    z = z_scores(df, build_pool(df, SMALL))
+    roster_ids = [int(i) for i in z["total"].nlargest(SMALL.roster_size).index]
+    worst = int(z["total"].idxmin())
+    summary = summarize_roster(df, RUN, roster_ids, candidate_ids=[worst], settings=SMALL)
+    assert summary.recommendations == []
+    assert summarize_roster(df, RUN, roster_ids, settings=SMALL).recommendations == []
+
+
+def test_recommendations_are_ranked_and_limited():
+    df = make_projections()
+    roster_ids, z = _weakest(df)
+    candidates = [int(i) for i in z["total"].nlargest(8).index]
+    recs = summarize_roster(df, RUN, roster_ids, candidates, settings=SMALL).recommendations
+    assert len(recs) == recommend.LIMIT
+    gains = [r.gain for r in recs]
+    assert gains == sorted(gains, reverse=True)
+    assert len({r.add["player_id"] for r in recs}) == len(recs)
+
+
+def test_punted_categories_are_not_counted():
+    df = make_projections()
+    roster_ids, z = _weakest(df)
+    # A candidate whose value is almost all FT%: punting FT% should take the swap away.
+    shooter = int(z["FT%"].idxmax())
+    punts = ["FT%"]
+    full = summarize_roster(df, RUN, roster_ids, [shooter], settings=SMALL)
+    punted = summarize_roster(df, RUN, roster_ids, [shooter], settings=SMALL, punts=punts)
+    assert punted.punts == ["FT%"] and punted.to_dict()["counted_categories"] == 7
+    assert punted.expected_wins == pytest.approx(
+        full.expected_wins - next(c.percentile for c in full.categories if c.category == "FT%"),
+        abs=1e-3,
+    )
+    for rec in punted.recommendations:
+        ft = next(c for c in rec.changes if c.category == "FT%")
+        assert not ft.counted
+        assert "FT%" not in " ".join(rec.gains + rec.costs)
+        if abs(ft.change) >= recommend.MENTION:
+            assert any("because you punt it" in t for t in rec.tradeoffs)
+
+
+def test_invalid_or_total_punts_are_ignored():
+    df = make_projections()
+    ids = [int(i) for i in df.index[:5]]
+    assert summarize_roster(df, RUN, ids, settings=SMALL, punts=["TO", "PTS"]).punts == ["PTS"]
+    assert summarize_roster(df, RUN, ids, settings=SMALL, punts=list(CATEGORIES)).punts == []
+
+
+def test_recommendation_serializes_with_gain():
+    df = make_projections()
+    roster_ids, z = _weakest(df)
+    best = int(z["total"].idxmax())
+    data = summarize_roster(df, RUN, roster_ids, [best], settings=SMALL).to_dict()
+    (rec,) = data["recommendations"]
+    assert rec["gain"] == pytest.approx(
+        rec["expected_wins_after"] - rec["expected_wins_before"], abs=1e-3
+    )
+    assert {c["category"] for c in rec["changes"]} == set(CATEGORIES)
+    assert all("change" in c for c in rec["changes"])

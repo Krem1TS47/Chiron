@@ -1,29 +1,35 @@
 """Summarize a roster's category strengths: strong, punt or neutral.
 
-A roster's score in a category is the sum of its players' z-scores divided by
-the square root of the roster's size. For a roster of players drawn at random
-from the pool, that score is roughly standard normal, so it converts to the
-share of same-size rosters this one beats. Every sentence in an explanation is
-built from the numbers returned with it.
+Scores and labels come from ``analysis.scoring``. Every sentence in an
+explanation is built from the numbers returned with it.
 """
 
-import math
 from dataclasses import asdict, dataclass, field
 
 import pandas as pd
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from chiron.analysis.recommend import Recommendation, expected_wins, recommend_swaps
+from chiron.analysis.scoring import (
+    NEUTRAL,
+    PUNT,
+    PUNT_PERCENTILE,
+    STRONG,
+    STRONG_PERCENTILE,
+    fmt,
+    label_for,
+    percentile,
+    roster_score,
+    roster_value,
+    shot_type,
+)
 from chiron.analysis.valuation import LeagueSettings, Pool, build_pool, z_scores
 from chiron.categories import CATEGORIES, COUNTING, PERCENTAGES, PROJECTED_STATS
 from chiron.db.models import Player, PlayerProjection, ProjectionRun
 
-STRONG_PERCENTILE = 0.75
-PUNT_PERCENTILE = 0.25
 MAX_PLAYERS = 20
 CONTRIBUTORS = 2
-
-STRONG, NEUTRAL, PUNT = "strong", "neutral", "punt"
 
 
 @dataclass
@@ -58,6 +64,9 @@ class RosterSummary:
     settings: LeagueSettings
     projection_run: dict
     assumptions: list[str]
+    punts: list[str] = field(default_factory=list)
+    expected_wins: float | None = None
+    recommendations: list[Recommendation] = field(default_factory=list)
 
     def by_label(self, label: str) -> list[str]:
         return [c.category for c in self.categories if c.label == label]
@@ -74,6 +83,10 @@ class RosterSummary:
             "settings": asdict(self.settings),
             "projection_run": self.projection_run,
             "assumptions": self.assumptions,
+            "punts": self.punts,
+            "expected_wins": self.expected_wins,
+            "counted_categories": len(CATEGORIES) - len(self.punts),
+            "recommendations": [r.to_dict() for r in self.recommendations],
         }
 
 
@@ -102,18 +115,6 @@ def load_projections(session: Session) -> tuple[pd.DataFrame, ProjectionRun]:
     return df, run
 
 
-def _percentile(score: float) -> float:
-    return 0.5 * (1 + math.erf(score / math.sqrt(2)))
-
-
-def _label(percentile: float) -> str:
-    if percentile >= STRONG_PERCENTILE:
-        return STRONG
-    if percentile <= PUNT_PERCENTILE:
-        return PUNT
-    return NEUTRAL
-
-
 def _contributor(row: pd.Series, category: str, z: float) -> Contributor:
     if category in PERCENTAGES:
         made, attempted = PERCENTAGES[category]
@@ -130,38 +131,34 @@ def _contributor(row: pd.Series, category: str, z: float) -> Contributor:
     )
 
 
-def _fmt(category: str, value: float) -> str:
-    return f"{value:.1%}" if category in PERCENTAGES else f"{value:.1f}"
-
-
 def _who(category: str, people: list[Contributor]) -> str:
     if category in PERCENTAGES:
-        shot = "FGA" if category == "FG%" else "FTA"
+        shot = shot_type(category)
         parts = [f"{p.full_name} ({p.value:.1%} on {p.attempts:.1f} {shot})" for p in people]
     else:
         parts = [f"{p.full_name} ({p.value:.1f})" for p in people]
     return ", ".join(parts)
 
 
-def _standing(percentile: float) -> str:
-    if percentile > 0.99:
+def _standing(share: float) -> str:
+    if share > 0.99:
         return "ahead of nearly every roster this size (over 99%, estimated)"
-    if percentile < 0.01:
+    if share < 0.01:
         return "behind nearly every roster this size (over 99%, estimated)"
-    return f"better than an estimated {percentile:.0%} of rosters this size"
+    return f"better than an estimated {share:.0%} of rosters this size"
 
 
 def explain(c: CategorySummary, players: int) -> str:
     if c.category in PERCENTAGES:
-        shot = "FGA" if c.category == "FG%" else "FTA"
         numbers = (
-            f"your roster shoots {_fmt(c.category, c.roster_value)} on {c.attempts:.1f} {shot} "
-            f"per game, against {_fmt(c.category, c.average_value)} for the rostered pool"
+            f"your roster shoots {fmt(c.category, c.roster_value)} on {c.attempts:.1f} "
+            f"{shot_type(c.category)} per game, against {fmt(c.category, c.average_value)} "
+            "for the rostered pool"
         )
     else:
         numbers = (
-            f"your {players} players project {_fmt(c.category, c.roster_value)} per game "
-            f"combined, against {_fmt(c.category, c.average_value)} for an average "
+            f"your {players} players project {fmt(c.category, c.roster_value)} per game "
+            f"combined, against {fmt(c.category, c.average_value)} for an average "
             f"{players}-player roster"
         )
     beats = _standing(c.percentile)
@@ -189,6 +186,11 @@ def _assumptions(settings: LeagueSettings, run: ProjectionRun) -> list[str]:
         "eight categories.",
         f"Strong means better than {STRONG_PERCENTILE:.0%} of same-size rosters from that pool; "
         f"punt means worse than {1 - PUNT_PERCENTILE:.0%}.",
+        "Expected category wins treat the share of rosters you beat in a category as your chance "
+        "of winning it against a typical opponent; weekly swings and how categories move "
+        "together are not modelled.",
+        "Recommendations assume the candidates are available and that any roster player can "
+        "be dropped.",
     ]
 
 
@@ -218,24 +220,20 @@ def summarize_category(
     category: str, roster: pd.DataFrame, z: pd.Series, pool: Pool
 ) -> CategorySummary:
     n = len(roster)
-    score = float(z.sum() / math.sqrt(n))
-    percentile = _percentile(score)
+    score = roster_score(float(z.sum()), n)
+    share = percentile(score)
+    value, attempts = roster_value(roster, category)
     if category in PERCENTAGES:
-        made, attempted = PERCENTAGES[category]
-        attempts = float(roster[attempted].sum())
-        roster_value = float(roster[made].sum() / attempts) if attempts else 0.0
         average_value = pool.pct[category]
     else:
-        attempts = None
-        roster_value = float(roster[COUNTING[category]].sum())
         average_value = n * pool.per_player[category]
     order = z.sort_values()
     summary = CategorySummary(
         category=category,
-        label=_label(percentile),
+        label=label_for(share),
         score=round(score, 2),
-        percentile=round(percentile, 3),
-        roster_value=round(roster_value, 3),
+        percentile=round(share, 3),
+        roster_value=round(value, 3),
         average_value=round(average_value, 3),
         attempts=round(attempts, 2) if attempts is not None else None,
         helps=[
@@ -254,8 +252,12 @@ def summarize_roster(
     roster_ids: list[int],
     candidate_ids: list[int] | None = None,
     settings: LeagueSettings | None = None,
+    punts: list[str] | None = None,
 ) -> RosterSummary:
     settings = settings or LeagueSettings()
+    punted = frozenset(c for c in punts or [] if c in CATEGORIES)
+    if len(punted) == len(CATEGORIES):
+        punted = frozenset()  # Punting everything leaves nothing to compare.
     roster_ids = list(dict.fromkeys(roster_ids))[:MAX_PLAYERS]
     candidate_ids = [c for c in dict.fromkeys(candidate_ids or []) if c not in roster_ids]
     candidate_ids = candidate_ids[:MAX_PLAYERS]
@@ -270,6 +272,7 @@ def summarize_roster(
         if len(roster)
         else []
     )
+    shares = {c.category: c.percentile for c in categories}
     return RosterSummary(
         players=_player_rows(roster, z),
         categories=categories,
@@ -282,4 +285,7 @@ def summarize_roster(
             "horizon_games": run.horizon_games,
         },
         assumptions=_assumptions(settings, run),
+        punts=[c for c in CATEGORIES if c in punted],
+        expected_wins=round(expected_wins(shares, punted), 3) if categories else None,
+        recommendations=recommend_swaps(roster, candidates, z, punted),
     )

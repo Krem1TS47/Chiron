@@ -2,7 +2,7 @@ import logging
 from pathlib import Path
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
@@ -49,15 +49,22 @@ def _ids(value: str | None) -> list[int]:
     return list(dict.fromkeys(ids))
 
 
-def _roster_url(roster: list[int], candidates: list[int], settings: LeagueSettings, **extra) -> str:
-    params = {
-        "roster": ",".join(map(str, roster)),
-        "candidates": ",".join(map(str, candidates)),
-        "teams": settings.teams,
-        "roster_size": settings.roster_size,
-        **{k: v for k, v in extra.items() if v},
-    }
-    return "/roster?" + urlencode({k: v for k, v in params.items() if v != ""})
+def _roster_url(
+    roster: list[int],
+    candidates: list[int],
+    settings: LeagueSettings,
+    punts: list[str] = (),
+    **extra,
+) -> str:
+    params = [
+        ("roster", ",".join(map(str, roster))),
+        ("candidates", ",".join(map(str, candidates))),
+        ("teams", settings.teams),
+        ("roster_size", settings.roster_size),
+        *(("punt", c) for c in punts),
+        *((k, v) for k, v in extra.items() if v),
+    ]
+    return "/roster?" + urlencode([(k, v) for k, v in params if v != ""])
 
 
 def _player_label(row) -> str:
@@ -92,19 +99,27 @@ def roster_page(
     add_roster: str = "",
     add_candidate: str = "",
     remove: int | None = None,
+    swap: str = "",
+    punt: list[str] = Query(default=[]),
     error: str = "",
     db: Session = Depends(get_db),
 ):
     """Enter a roster and candidates; the state lives in the URL, so it can be bookmarked."""
     settings = _settings(teams, roster_size)
     roster_ids, candidate_ids = _ids(roster), _ids(candidates)
+    punts = [c for c in CATEGORIES if c in punt]
     try:
         projections, run = load_projections(db)
     except NoProjections:
         return templates.TemplateResponse(request, "roster.html", {"no_projections": True})
 
-    if add_roster or add_candidate or remove is not None:
+    if add_roster or add_candidate or remove is not None or swap:
         problem = ""
+        add_id, _, drop_id = swap.partition(":")
+        if add_id.isdigit() and drop_id.isdigit() and int(drop_id) in roster_ids:
+            # Make a recommended move: the candidate takes the dropped player's place.
+            roster_ids = [int(add_id) if i == int(drop_id) else i for i in roster_ids]
+            candidate_ids = [i for i in candidate_ids if i != int(add_id)]
         for text, target, other in (
             (add_roster, roster_ids, candidate_ids),
             (add_candidate, candidate_ids, roster_ids),
@@ -125,10 +140,11 @@ def roster_page(
             roster_ids = [i for i in roster_ids if i != remove]
             candidate_ids = [i for i in candidate_ids if i != remove]
         return RedirectResponse(
-            _roster_url(roster_ids, candidate_ids, settings, error=problem), status_code=303
+            _roster_url(roster_ids, candidate_ids, settings, punts, error=problem),
+            status_code=303,
         )
 
-    summary = summarize_roster(projections, run, roster_ids, candidate_ids, settings)
+    summary = summarize_roster(projections, run, roster_ids, candidate_ids, settings, punts)
     labels = sorted(_player_label(row) for row in projections.itertuples())
     return templates.TemplateResponse(
         request,
@@ -141,8 +157,12 @@ def roster_page(
             "settings": settings,
             "error": error,
             "categories": CATEGORIES,
+            "punts": punts,
             "remove_url": lambda pid: _roster_url(
-                roster_ids, candidate_ids, settings, remove=str(pid)
+                roster_ids, candidate_ids, settings, punts, remove=str(pid)
+            ),
+            "swap_url": lambda add, drop: _roster_url(
+                roster_ids, candidate_ids, settings, punts, swap=f"{add}:{drop}"
             ),
         },
     )

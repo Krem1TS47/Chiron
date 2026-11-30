@@ -22,6 +22,7 @@
 <input type="hidden" name="candidates" value="{{ candidates_param }}">
 <input type="hidden" name="teams" value="{{ settings.teams }}">
 <input type="hidden" name="roster_size" value="{{ settings.roster_size }}">
+{% for c in punts %}<input type="hidden" name="punt" value="{{ c }}">{% endfor %}
 {% endmacro %}
 
 <section class="forms">
@@ -44,7 +45,21 @@
         <input type="hidden" name="candidates" value="{{ candidates_param }}">
         <label>Teams <input type="number" name="teams" min="2" max="30" value="{{ settings.teams }}"></label>
         <label>Roster size <input type="number" name="roster_size" min="1" max="20" value="{{ settings.roster_size }}"></label>
+        {% for c in punts %}<input type="hidden" name="punt" value="{{ c }}">{% endfor %}
         <button type="submit">Update league</button>
+    </form>
+    <form method="get" action="/roster" class="punts">
+        <input type="hidden" name="roster" value="{{ roster_param }}">
+        <input type="hidden" name="candidates" value="{{ candidates_param }}">
+        <input type="hidden" name="teams" value="{{ settings.teams }}">
+        <input type="hidden" name="roster_size" value="{{ settings.roster_size }}">
+        <fieldset>
+            <legend>Categories you punt</legend>
+            {% for c in categories %}
+            <label class="check"><input type="checkbox" name="punt" value="{{ c }}" {{ "checked" if c in punts }}> {{ c }}</label>
+            {% endfor %}
+        </fieldset>
+        <button type="submit">Update punts</button>
     </form>
 </section>
 
@@ -105,11 +120,36 @@
 </ul>
 {% endif %}
 
+<h2>Recommendations</h2>
+{% if summary.recommendations %}
+<p class="muted">Expected category wins now: {{ "%.2f"|format(summary.expected_wins) }} of
+    {{ summary.counted_categories }}{% if summary.punts %} (punting {{ summary.punts|join(", ") }}){% endif %}.
+    Each candidate is shown with the drop that helps most.</p>
+<ol class="recommendations">
+    {% for r in summary.recommendations %}
+    <li>
+        <div class="rec-head">
+            <strong>Add {{ r.add.full_name }}, drop {{ r.drop.full_name }}</strong>
+            <span class="gain">{{ "%+.2f"|format(r.gain) }} expected wins</span>
+            <a href="{{ swap_url(r.add.player_id, r.drop.player_id) }}">Make this move</a>
+        </div>
+        <p>{{ r.explanation }}</p>
+        {% if r.tradeoffs %}
+        <ul class="tradeoffs">{% for t in r.tradeoffs %}<li>{{ t }}</li>{% endfor %}</ul>
+        {% endif %}
+    </li>
+    {% endfor %}
+</ol>
+{% elif summary.players and summary.candidates %}
+<p class="empty">None of your candidates would raise your expected category wins. Your roster
+    is better off as it is.</p>
+{% else %}
+<p class="empty">Add a roster and some candidates to get add and drop recommendations.</p>
+{% endif %}
+
 <h2>Candidates</h2>
 {% if summary.candidates %}
 {{ player_table(summary.candidates) }}
-<p class="muted">Add and drop recommendations are the next step; for now, compare a candidate's
-    green and red cells with your categories above.</p>
 {% else %}
 <p class="empty">No candidates yet. Add the players available on your waiver wire.</p>
 {% endif %}
