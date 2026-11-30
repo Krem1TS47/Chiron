@@ -45,7 +45,14 @@ jobs:
               run: chiron-fetch-sdv
 
             - name: Load and validate sportsdataverse files
+              id: load
               run: chiron-load-sdv
+
+            # Runs after a rejected load too: the tables still hold the last good data,
+            # and this reports how far behind it is.
+            - name: Check freshness and completeness
+              if: ${{ !cancelled() && (steps.load.outcome == 'success' || steps.load.outcome == 'failure') }}
+              run: chiron-check-freshness
 
             - name: Archive raw downloads
               uses: actions/upload-artifact@v4

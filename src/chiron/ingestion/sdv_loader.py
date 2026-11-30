@@ -30,7 +30,7 @@ from chiron.db.models import (
 )
 from chiron.ingestion.sdv_domain import mirror_lineage, record_chunks, sync_domain
 from chiron.ingestion.sdv_source import DownloadedFile, ReleaseAsset, record_snapshots
-from chiron.ingestion.utils import update_pipeline_metadata
+from chiron.ingestion.utils import annotate, update_pipeline_metadata
 from chiron.ingestion.validation import (
     ERROR,
     NBA_TEAM_IDS,
@@ -436,21 +436,15 @@ def load_from_raw_dir(
     ]
 
 
-def _annotate(level: str, message: str) -> None:
-    (logger.error if level == "error" else logger.warning)(message)
-    if os.environ.get("GITHUB_ACTIONS"):
-        print(f"::{level}::{message}")
-
-
 def report_load(
     session: Session, results: list[SeasonResult], run_id: str, raw_dir: Path
 ) -> list[int]:
     """Log and annotate each season's checks, record the run, return rejected seasons."""
     for result in results:
         for w in result.report.warnings:
-            _annotate("warning", f"{result.season} {w.dataset}.{w.check}: {w.detail}")
+            annotate("warning", f"{result.season} {w.dataset}.{w.check}: {w.detail}")
         for f in result.report.failures:
-            _annotate("error", f"{result.season} {f.dataset}.{f.check}: {f.detail}")
+            annotate("error", f"{result.season} {f.dataset}.{f.check}: {f.detail}")
         logger.info("Season %s: %s %s", result.season, result.status, result.rows)
 
     rejected = [r.season for r in results if r.status == "rejected"]
@@ -466,7 +460,7 @@ def report_load(
         success=not rejected,
     )
     if rejected:
-        _annotate("error", f"Rejected seasons {rejected}; the mirror keeps the last good data")
+        annotate("error", f"Rejected seasons {rejected}; the mirror keeps the last good data")
     return rejected
 
 

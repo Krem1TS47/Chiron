@@ -1,4 +1,5 @@
 import logging
+import os
 from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
@@ -27,3 +28,10 @@ def update_pipeline_metadata(
     record.updated_at = now
     session.commit()
     logger.info("Pipeline %s status=%s success=%s", pipeline_name, status, success)
+
+
+def annotate(level: str, message: str) -> None:
+    """Log, and in GitHub Actions also print a workflow annotation (error or warning)."""
+    (logger.error if level == "error" else logger.warning)(message)
+    if os.environ.get("GITHUB_ACTIONS"):
+        print(f"::{level}::{message}")

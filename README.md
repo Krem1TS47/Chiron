@@ -5,9 +5,9 @@ Chiron is an NBA fantasy analytics project that collects third-party player data
 ## Product Rules
 
 - Handles head-to-head eight-category format
-- Let users manually enter their roster, and available player candidates
-- Summarize rosters strengths and weaknessses, specifically strong, punt, and neutral categories
-- Explain recommendations with project impact and tradeoffs, and relevant assumptions
+- Let users manually enter their roster and available player candidates
+- Summarize roster strengths and weaknesses, specifically strong, punt, and neutral categories
+- Explain recommendations with projected impact, tradeoffs, and relevant assumptions
 - Any generated explanation should be grounded in the underlying calculations.
 
 
@@ -25,6 +25,9 @@ Mirror tables (sdv_player_box, sdv_schedule) + data_quality_checks
    │  rebuild changed seasons
    ▼
 Chiron tables (players, games, player_game_stats) ──▶ FastAPI app on Render
+   │  chiron-check-freshness: compare with the schedule
+   ▼
+data_quality_checks + pipeline_metadata (the workflow fails on an error)
 ```
 
 - **Data:** NBA box scores and schedules for the current and previous season, from
@@ -48,6 +51,14 @@ Chiron tables (players, games, player_game_stats) ──▶ FastAPI app on Rende
 - **Rebuilds only on change:** `players`, `games` and `player_game_stats` are rebuilt for a season
   only when its mirror data changes. If you change the mapping in `ingestion/sdv_domain.py`,
   bump `MAPPING_VERSION`; `chiron-load-sdv --resync` forces a rebuild.
+- **Freshness and completeness:** after each load, `chiron-check-freshness` compares Chiron's
+  tables with the schedule. It fails the workflow if a completed game is missing player stats
+  36 hours after it started, if the newest game with stats is more than a day behind the
+  schedule, or if, during the season, a mirrored file was last published upstream more than
+  48 hours ago. Games from the last 7 days that are past their start but not marked completed (usually
+  postponements) are warnings. When no
+  games were scheduled in the last 7 days, the upstream age check is skipped. Results go to
+  `data_quality_checks` (dataset `freshness`).
 
 ## Quick Start
 
@@ -91,8 +102,9 @@ Builds run `pip check`, so a stale lock fails the build.
 
 - **CI** (`.github/workflows/ci.yml`): lint and tests on pushes and pull requests to `main`.
 - **Refresh Data** (`.github/workflows/refresh-data.yml`): checks the database connection, runs
-  migrations, then `chiron-fetch-sdv` and `chiron-load-sdv`, and archives the raw files.
-  Needs the `DATABASE_URL` secret (the Neon connection string).
+  migrations, then `chiron-fetch-sdv`, `chiron-load-sdv` and `chiron-check-freshness`, and
+  archives the raw files. Any failed check fails the run. GitHub emails failed scheduled runs to
+  whoever last changed the cron schedule, and the errors appear as annotations on the run. Needs the `DATABASE_URL` secret (the Neon connection string).
 - **Render** (`render.yaml`): Python web service built from `requirements.lock`. It runs
   migrations, then starts the app. Set `DATABASE_URL` in the Render dashboard.
 
@@ -100,7 +112,7 @@ Builds run `pip check`, so a stale lock fails the build.
 
 ```
 src/chiron/
-├── ingestion/    # sportsdataverse download, validation, mirror load, table rebuild
+├── ingestion/    # sportsdataverse download, validation, mirror load, table rebuild, freshness
 ├── db/           # SQLAlchemy models and session
 ├── api/          # FastAPI app and JSON routes
 └── web/          # Jinja templates and static files

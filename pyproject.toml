@@ -31,6 +31,7 @@ dev = [
 [project.scripts]
 chiron-fetch-sdv = "chiron.ingestion.sdv_source:main"
 chiron-load-sdv = "chiron.ingestion.sdv_loader:main"
+chiron-check-freshness = "chiron.ingestion.freshness:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
