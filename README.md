@@ -80,6 +80,11 @@ uvicorn chiron.api.main:app --reload
 pytest tests/ -v
 ```
 
+Docker images, CI and Render install exact versions from `requirements.lock` /
+`requirements-dev.lock` (Linux, Python 3.11). After changing dependencies in
+`pyproject.toml`, regenerate both with `scripts/lock.sh` (needs [uv](https://docs.astral.sh/uv/))
+and commit them. Builds run `pip check`, so a stale lock fails the build.
+
 ## API Endpoints
 
 | Method | Path | Description |
