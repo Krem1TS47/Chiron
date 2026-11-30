@@ -32,7 +32,6 @@ GITHUB_API = "https://api.github.com"
 # (release tag, asset filename template)
 DATASETS: tuple[tuple[str, str], ...] = (
     ("espn_nba_player_boxscores", "player_box_{season}.parquet"),
-    ("espn_nba_pbp", "play_by_play_{season}.parquet"),
     ("espn_nba_schedules", "nba_schedule_{season}.parquet"),
 )
 

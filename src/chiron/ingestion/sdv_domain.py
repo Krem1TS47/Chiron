@@ -1,8 +1,8 @@
 """Build Chiron's own tables from the sportsdataverse mirror.
 
-``players``, ``games``, ``player_game_stats`` and ``shot_events`` use ESPN ids:
-``players.id`` is the ESPN athlete id and ``games.id`` the ESPN game id. The API,
-CV and training read only these tables, never the mirror.
+``players``, ``games`` and ``player_game_stats`` use ESPN ids: ``players.id`` is
+the ESPN athlete id and ``games.id`` the ESPN game id. The app reads only these
+tables, never the mirror.
 
 A season is rebuilt when the snapshots behind its mirror rows change, or when
 ``MAPPING_VERSION`` changes, so a fix to the mapping below reaches existing data on
@@ -12,7 +12,6 @@ the next run. Each season is rebuilt in one transaction.
 import logging
 from collections.abc import Iterator
 
-import numpy as np
 import pandas as pd
 from sqlalchemy import delete, insert, select, union, update
 from sqlalchemy.orm import Session
@@ -25,29 +24,15 @@ from chiron.db.models import (
     PlayerGameStat,
     SdvPlayerBox,
     SdvSchedule,
-    SdvShot,
-    ShotEvent,
 )
-from chiron.ingestion.fantasy import fantasy_points_frame
 from chiron.ingestion.utils import update_pipeline_metadata
 
 logger = logging.getLogger(__name__)
 
 # Bump when the mapping changes so every season is rebuilt on the next run.
-MAPPING_VERSION = 1
+MAPPING_VERSION = 2
 SYNC_PIPELINE = "sdv_sync"
 _INSERT_CHUNK = 5000
-
-# ESPN's raw shot coordinates are whole feet with the hoop at (25, 1): x runs across
-# the court (0-50) and y away from the baseline. Fitted against the distances in the
-# play text ("misses 25-foot three"), which the converted coordinates match to within
-# 0.4 ft on average. Chiron stores NBA's convention: tenths of a foot, hoop at (0, 0).
-HOOP_X_RAW = 25.0
-HOOP_Y_RAW = 1.0
-
-
-def to_nba_coordinates(x_raw, y_raw):
-    return (x_raw - HOOP_X_RAW) * 10.0, (y_raw - HOOP_Y_RAW) * 10.0
 
 
 def record_chunks(df: pd.DataFrame, **extra) -> Iterator[list[dict]]:
@@ -98,66 +83,30 @@ def build_games(box: pd.DataFrame, schedule: pd.DataFrame, season: int) -> pd.Da
     )
 
 
+STAT_COLUMNS = (
+    "minutes",
+    "points",
+    "rebounds",
+    "assists",
+    "steals",
+    "blocks",
+    "turnovers",
+    "fg_made",
+    "fg_attempted",
+    "fg3_made",
+    "fg3_attempted",
+    "ft_made",
+    "ft_attempted",
+)
+
+
 def build_player_game_stats(box: pd.DataFrame) -> pd.DataFrame:
+    """One row per player per game they played in; DNP rows are dropped."""
     played = box[~box["did_not_play"].astype(bool)]
-    fga = played["fg_attempted"]
-    fta = played["ft_attempted"]
-    efg = (played["fg_made"] + 0.5 * played["fg3_made"]) / fga.where(fga > 0)
-    ts_denominator = 2 * (fga + 0.44 * fta)
-    ts = played["points"].fillna(0) / ts_denominator.where((fga > 0) & (ts_denominator > 0))
-    stats = pd.DataFrame(
-        {
-            "player_id": played["athlete_id"].astype(int),
-            "game_id": played["game_id"].astype(str),
-            "minutes": played["minutes"],
-            **{
-                col: played[col]
-                for col in (
-                    "points",
-                    "rebounds",
-                    "assists",
-                    "steals",
-                    "blocks",
-                    "turnovers",
-                    "fg_made",
-                    "fg_attempted",
-                    "fg3_made",
-                    "fg3_attempted",
-                    "ft_made",
-                    "ft_attempted",
-                )
-            },
-            "efg_pct": efg,
-            "ts_pct": ts,
-        }
-    )
-    stats["fantasy_points"] = fantasy_points_frame(stats)
+    stats = played[list(STAT_COLUMNS)].copy()
+    stats.insert(0, "game_id", played["game_id"].astype(str))
+    stats.insert(0, "player_id", played["athlete_id"].astype(int))
     return stats
-
-
-def build_shot_events(shots: pd.DataFrame, player_ids: set[int]) -> tuple[pd.DataFrame, int]:
-    """Field-goal attempts in NBA coordinates. Returns the events and how many were
-    dropped because the shooter has no box score row."""
-    known = shots["athlete_id"].isin(player_ids)
-    shots = shots[known].sort_values(["game_id", "sequence_number", "play_id"])
-    x, y = to_nba_coordinates(shots["x_raw"], shots["y_raw"])
-    events = pd.DataFrame(
-        {
-            "player_id": shots["athlete_id"].astype(int),
-            "game_id": shots["game_id"].astype(str),
-            # Play ids exceed a 32-bit integer; the order within the game is stable.
-            "event_num": shots.groupby("game_id").cumcount(),
-            "period": shots["period"],
-            "minutes_remaining": shots["clock_minutes"],
-            "seconds_remaining": np.floor(shots["clock_seconds"]),
-            "x": x,
-            "y": y,
-            "shot_distance": (np.hypot(x, y) / 10.0).round(1),
-            "shot_made": shots["made"].astype(bool),
-            "shot_zone": None,
-        }
-    )
-    return events, int((~known).sum())
 
 
 def _upsert_players(session: Session, players: pd.DataFrame) -> None:
@@ -170,40 +119,29 @@ def _upsert_players(session: Session, players: pd.DataFrame) -> None:
 
 
 def sync_season(session: Session, season: int) -> dict[str, int]:
-    """Replace one season's games, stats and shots with what the mirror holds."""
+    """Replace one season's games and stats with what the mirror holds."""
     box = _read(session, SdvPlayerBox, season)
-    shots = _read(session, SdvShot, season)
     schedule = _read(session, SdvSchedule, season)
 
     _upsert_players(session, build_players(_read(session, SdvPlayerBox)))
-    player_ids = set(session.scalars(select(Player.id)))
 
     label = nba_season_label(season)
     season_games = select(Game.id).where(Game.season == label)
-    session.execute(delete(ShotEvent).where(ShotEvent.game_id.in_(season_games)))
     session.execute(delete(PlayerGameStat).where(PlayerGameStat.game_id.in_(season_games)))
     session.execute(delete(Game).where(Game.season == label))
 
     games = build_games(box, schedule, season)
     stats = build_player_game_stats(box)
-    events, dropped = build_shot_events(shots, player_ids)
-    for model, df in ((Game, games), (PlayerGameStat, stats), (ShotEvent, events)):
+    for model, df in ((Game, games), (PlayerGameStat, stats)):
         for records in record_chunks(df):
             session.execute(insert(model), records)
-    if dropped:
-        logger.warning("Season %s: dropped %d shots by players with no box score", season, dropped)
-    return {
-        "games": len(games),
-        "player_game_stats": len(stats),
-        "shot_events": len(events),
-        "shots_without_player": dropped,
-    }
+    return {"games": len(games), "player_game_stats": len(stats)}
 
 
 def mirror_lineage(session: Session, season: int | None = None) -> dict[int, list[int]]:
     """Snapshot ids behind each season's mirror rows."""
     selects = []
-    for model in (SdvPlayerBox, SdvShot, SdvSchedule):
+    for model in (SdvPlayerBox, SdvSchedule):
         stmt = select(model.season, model.snapshot_id).distinct()
         if season is not None:
             stmt = stmt.where(model.season == season)

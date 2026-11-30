@@ -2,9 +2,9 @@
 
 Checks are recorded as results rather than raised, so one run reports every
 problem at once. ``error`` results reject the load; ``warning`` results are
-recorded and logged but let it proceed. Per-game anomalies (a short play-by-play,
-an odd box score) are warnings up to ``MAX_ANOMALOUS_GAME_FRACTION`` of games and
-errors beyond it, because upstream has a few known bad games per season.
+recorded and logged but let it proceed. Per-game anomalies (an odd box score)
+are warnings up to ``MAX_ANOMALOUS_GAME_FRACTION`` of games and errors beyond
+it, because upstream has a few known bad games per season.
 """
 
 from collections.abc import Iterable
@@ -305,55 +305,6 @@ def validate_player_box(df: pd.DataFrame) -> ValidationReport:
         short,
         total_games,
         "have a team with fewer than 5 players who played",
-    )
-    return report
-
-
-def validate_shots(df: pd.DataFrame, box_game_ids: set) -> ValidationReport:
-    report = ValidationReport()
-    dataset = "shots"
-    if not check_not_empty(report, dataset, df):
-        return report
-
-    check_nulls(
-        report,
-        dataset,
-        df,
-        dict.fromkeys(("game_id", "play_id", "athlete_id", "team_id", "x_raw", "y_raw"), 0),
-        check="nulls_keys",
-    )
-    duplicates = int(df.duplicated(["game_id", "play_id"]).sum())
-    report.add(
-        dataset,
-        "unique_plays",
-        duplicates == 0,
-        ERROR,
-        f"{duplicates} duplicate (game_id, play_id) rows" if duplicates else "",
-    )
-    check_constant_columns(report, dataset, df, ("x_raw", "y_raw", "made", "score_value", "period"))
-    # Raw ESPN coordinates are feet across the court (0-50) and from the baseline;
-    # small negative y values are shots from behind the baseline.
-    check_range(report, dataset, df, "x_raw", 0, 50)
-    check_range(report, dataset, df, "y_raw", -5, 94)
-
-    total_games = df["game_id"].nunique()
-    fga = df.groupby("game_id").size()
-    check_game_anomalies(
-        report,
-        dataset,
-        "fga_per_game",
-        fga[(fga < 120) | (fga > 230)].index,
-        total_games,
-        "have fewer than 120 or more than 230 field-goal attempts",
-    )
-    orphans = set(df["game_id"].unique()) - box_game_ids
-    check_game_anomalies(
-        report,
-        dataset,
-        "games_in_box",
-        orphans,
-        total_games,
-        "have shots but no box score",
     )
     return report
 

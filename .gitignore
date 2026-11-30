@@ -9,10 +9,7 @@ build/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
-models/
-artifacts/
 data/
-*.pbix
 .DS_Store
 Thumbs.db
 htmlcov/

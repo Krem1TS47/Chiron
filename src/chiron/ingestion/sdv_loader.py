@@ -1,9 +1,9 @@
 """Validate sportsdataverse files and load them into the Neon mirror tables.
 
-A season's three files (player box, play-by-play, schedule) load together in one
+A season's two files (player box scores and schedule) load together in one
 transaction: every row for that season is replaced only if all checks pass, so
-the API, CV and training always read the last good copy. Rejected loads leave
-the mirror untouched and fail the run.
+the app always reads the last good copy. Rejected loads leave the mirror
+untouched and fail the run.
 """
 
 import argparse
@@ -26,7 +26,6 @@ from chiron.db.models import (
     DataQualityCheck,
     SdvPlayerBox,
     SdvSchedule,
-    SdvShot,
     SourceSnapshot,
 )
 from chiron.ingestion.sdv_domain import mirror_lineage, record_chunks, sync_domain
@@ -40,7 +39,6 @@ from chiron.ingestion.validation import (
     check_schema,
     validate_player_box,
     validate_schedule,
-    validate_shots,
 )
 
 logger = logging.getLogger(__name__)
@@ -50,7 +48,6 @@ OFFICIAL_SEASON_TYPES = (2, 3, 5)
 
 DATASET_BY_TAG = {
     "espn_nba_player_boxscores": "player_box",
-    "espn_nba_pbp": "shots",
     "espn_nba_schedules": "schedule",
 }
 
@@ -102,25 +99,6 @@ RAW_BOX_COLUMNS = {
     "turnovers": "num",
     "fouls": "num",
     "plus_minus": "str",
-}
-
-RAW_PBP_COLUMNS = {
-    "game_id": "int",
-    "season": "int",
-    "season_type": "int",
-    "id": "int",
-    "sequence_number": "int",
-    "period": "int",
-    "clock_minutes": "int",
-    "clock_seconds": "num",
-    "athlete_id_1": "int",
-    "team_id": "int",
-    "type_text": "str",
-    "shooting_play": "bool",
-    "scoring_play": "bool",
-    "score_value": "int",
-    "coordinate_x_raw": "num",
-    "coordinate_y_raw": "num",
 }
 
 _BOX_RENAMES = {
@@ -228,34 +206,6 @@ def transform_box(raw: pd.DataFrame, official_game_ids: set[int]) -> tuple[pd.Da
         df[col] = df[col].round().astype("Int64")
     df["did_not_play"] = df["did_not_play"].fillna(False).astype(bool)
     return df.reset_index(drop=True), no_athlete
-
-
-def transform_shots(raw: pd.DataFrame, official_game_ids: set[int]) -> pd.DataFrame:
-    shots = raw[
-        raw["game_id"].isin(official_game_ids)
-        & raw["shooting_play"].fillna(False)
-        & ~raw["type_text"].str.contains("Free Throw", na=False)
-    ]
-    df = pd.DataFrame(
-        {
-            "season": shots["season"].astype("int64"),
-            "season_type": shots["season_type"].astype("int64"),
-            "game_id": shots["game_id"].astype("int64"),
-            "play_id": shots["id"].astype("int64"),
-            "sequence_number": shots["sequence_number"].astype("Int64"),
-            "period": shots["period"].astype("Int64"),
-            "clock_minutes": shots["clock_minutes"].astype("Int64"),
-            "clock_seconds": shots["clock_seconds"],
-            "athlete_id": shots["athlete_id_1"].astype("Int64"),
-            "team_id": shots["team_id"].astype("Int64"),
-            "shot_type": shots["type_text"],
-            "made": shots["scoring_play"].fillna(False).astype(bool),
-            "score_value": shots["score_value"].astype("Int64"),
-            "x_raw": shots["coordinate_x_raw"],
-            "y_raw": shots["coordinate_y_raw"],
-        }
-    )
-    return df.reset_index(drop=True)
 
 
 def _existing_counts(session: Session, model, season: int) -> pd.Series:
@@ -374,11 +324,7 @@ def load_season(
     rows: dict[str, int] = {}
     if status == "loaded":
         try:
-            for dataset, model in (
-                ("schedule", SdvSchedule),
-                ("player_box", SdvPlayerBox),
-                ("shots", SdvShot),
-            ):
+            for dataset, model in (("schedule", SdvSchedule), ("player_box", SdvPlayerBox)):
                 df = files.staged[dataset]
                 _replace_season(session, model, season, df, snapshots[dataset].id)
                 rows[dataset] = len(df)
@@ -405,8 +351,7 @@ def _validate_and_stage(session: Session, files: SeasonFiles, report: Validation
         report, "schedule", files.paths["schedule"], RAW_SCHEDULE_COLUMNS
     )
     raw_box = read_parquet_checked(report, "player_box", files.paths["player_box"], RAW_BOX_COLUMNS)
-    raw_pbp = read_parquet_checked(report, "shots", files.paths["shots"], RAW_PBP_COLUMNS)
-    if raw_schedule is None or raw_box is None or raw_pbp is None:
+    if raw_schedule is None or raw_box is None:
         return
 
     schedule = transform_schedule(raw_schedule)
@@ -429,31 +374,16 @@ def _validate_and_stage(session: Session, files: SeasonFiles, report: Validation
         f"dropped {no_athlete} rows with no athlete id" if no_athlete else "",
         dropped=no_athlete,
     )
-    shots = transform_shots(raw_pbp, official)
-
-    for sub in (
-        validate_schedule(schedule),
-        validate_player_box(box),
-        validate_shots(shots, set(box["game_id"])),
-    ):
+    for sub in (validate_schedule(schedule), validate_player_box(box)):
         report.results.extend(sub.results)
 
-    for dataset, model, df in (("player_box", SdvPlayerBox, box), ("shots", SdvShot, shots)):
-        new_counts = df.groupby("game_id").size()
-        check_no_row_loss(
-            report, dataset, _existing_counts(session, model, files.season), new_counts
-        )
-    files.staged = {"schedule": schedule, "player_box": box, "shots": shots}
-
-
-def loaded_snapshot_ids(session: Session) -> list[int]:
-    """Latest loaded snapshot per file: the data versions behind the current mirror."""
-    latest = (
-        select(func.max(SourceSnapshot.id))
-        .where(SourceSnapshot.status == "loaded")
-        .group_by(SourceSnapshot.asset_name)
+    check_no_row_loss(
+        report,
+        "player_box",
+        _existing_counts(session, SdvPlayerBox, files.season),
+        box.groupby("game_id").size(),
     )
-    return sorted(session.scalars(latest).all())
+    files.staged = {"schedule": schedule, "player_box": box}
 
 
 def _manifest_files(raw_dir: Path) -> list[DownloadedFile]:
@@ -555,7 +485,7 @@ def main() -> None:
     parser.add_argument(
         "--resync",
         action="store_true",
-        help="Rebuild players, games, stats and shots from the mirror even if unchanged",
+        help="Rebuild players, games and stats from the mirror even if unchanged",
     )
     args = parser.parse_args()
 

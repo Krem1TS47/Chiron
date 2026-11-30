@@ -14,50 +14,51 @@ Chiron is an NBA fantasy analytics project that collects third-party player data
 
 ## Architecture
 
+```
+sportsdataverse-data (GitHub releases: player box scores, schedules)
+   │  chiron-fetch-sdv: download, verify sha256, record in source_snapshots
+   ▼
+Raw files ──▶ GitHub Actions artifact raw-sdv-<run id> (kept 90 days)
+   │  chiron-load-sdv: validate, then replace the season in one transaction
+   ▼
+Mirror tables (sdv_player_box, sdv_schedule) + data_quality_checks
+   │  rebuild changed seasons
+   ▼
+Chiron tables (players, games, player_game_stats) ──▶ FastAPI app on Render
+```
 
+- **Data:** NBA box scores and schedules for the current and previous season, from
+  [sportsdataverse](https://github.com/sportsdataverse/sportsdataverse-data) (ESPN data).
+  Players and games use ESPN ids.
+- **Database:** Postgres. Neon in the cloud, Docker Compose locally.
+- **App:** FastAPI with server-rendered Jinja pages, hosted on Render.
+- **Orchestration:** the GitHub Actions **Refresh Data** workflow, daily at 08:00 UTC.
 
-**Orchestration:** GitHub Actions cron (daily download → validate → load → CV → train)  
+### Data safeguards
 
+- **Pinned inputs:** every downloaded file is checked against the sha256 GitHub publishes for it
+  and recorded in `source_snapshots`. Raw files are archived as a workflow artifact for 90 days.
+- **Validation before load:** a season is checked before anything is written. The checks cover
+  schema, nulls, constant columns, value ranges, made ≤ attempted, points that add up, NBA teams
+  only, players per team, and no lost rows compared with the last load. Results go to
+  `data_quality_checks`.
+- **Last good data wins:** a season that fails keeps its previous rows, its file versions are
+  marked `rejected`, and the workflow fails. A rejected version stays rejected until upstream
+  changes it, or until someone runs `chiron-load-sdv --retry-rejected`.
+- **Rebuilds only on change:** `players`, `games` and `player_game_stats` are rebuilt for a season
+  only when its mirror data changes. If you change the mapping in `ingestion/sdv_domain.py`,
+  bump `MAPPING_VERSION`; `chiron-load-sdv --resync` forces a rebuild.
 
 ## Quick Start
 
-### 1. Configure environment
-
 ```bash
 cp .env.example .env
-# Edit .env with your ESPN league credentials if needed
+docker compose up -d                                 # Postgres + app on http://localhost:8000
+docker compose run --rm api chiron-fetch-sdv         # download and verify the files
+docker compose run --rm api chiron-load-sdv          # validate and load them
 ```
 
-### 2. Start the stack
-
-```bash
-docker compose up -d
-```
-
-Services:
-
-| Service | URL |
-|---------|-----|
-| API | http://localhost:8000 |
-| API docs | http://localhost:8000/docs |
-| Prometheus | http://localhost:9090 |
-| Grafana | http://localhost:3000 (admin/admin) |
-| PostgreSQL | localhost:5432 |
-
-### 3. Run the pipeline
-
-```bash
-docker compose --profile pipeline run --rm pipeline
-```
-
-Or run stages individually:
-
-```bash
-docker compose run --rm api chiron-ingest   # download, validate, load, sync
-docker compose run --rm api chiron-cv
-docker compose run --rm api chiron-train
-```
-
+The app runs migrations on start. API docs are at http://localhost:8000/docs.
 
 ## Local Development
 
@@ -65,95 +66,54 @@ docker compose run --rm api chiron-train
 python -m venv .venv
 source .venv/bin/activate  # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
+docker compose up -d postgres
 alembic upgrade head
 uvicorn chiron.api.main:app --reload
-pytest tests/ -v
+pytest
+ruff check src tests scripts
 ```
 
-Docker images, CI and Render install exact versions from `requirements.lock` /
-`requirements-dev.lock` (Linux, Python 3.11). After changing dependencies in
-`pyproject.toml`, regenerate both with `scripts/lock.sh` (needs [uv](https://docs.astral.sh/uv/))
-and commit them. Builds run `pip check`, so a stale lock fails the build.
+Docker, CI, the workflow and Render install exact versions from `requirements.lock` /
+`requirements-dev.lock` (Linux, Python 3.11). After changing dependencies in `pyproject.toml`,
+regenerate both with `scripts/lock.sh` (needs [uv](https://docs.astral.sh/uv/)) and commit them.
+Builds run `pip check`, so a stale lock fails the build.
 
-## API Endpoints
+## API
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/health` | Health check |
-| GET | `/metrics` | Prometheus metrics |
-| GET | `/api/v1/players/{id}/projections` | Fantasy point simulations |
-| GET | `/api/v1/players/{id}/features` | CV + engineered features |
-| GET | `/api/v1/model/runs/latest` | Active model metadata |
+| GET | `/` | Home page with data status |
+| GET | `/health` | Health check, including the database |
+| GET | `/api/v1/players` | Players with team and position |
+| GET | `/api/v1/pipeline/status` | Last run of each pipeline |
 
-## Feature Engineering
+## Deployment
 
-Custom metrics (configurable in `config/feature_definitions.yaml`):
-
-- **effort_score** — stocks, rebound rate, minutes trend, shot dispersion
-- **overall_shooting_score** — eFG%, TS%, CV zone efficiency, FT rate
-- **usage_efficiency** — points per usage %
-- **fantasy_volatility** — rolling std of fantasy points
-
-CV features from shot charts:
-
-- `zone_efficiency_score`, `hot_zone_density`, `shot_dispersion`
-- `rim_pressure_index`, `left_right_bias`, `cv_overall_shooting_score`
-
-## GitHub Actions
-
-- **CI** (`.github/workflows/ci.yml`) — lint + test on PR
-- **Scrape & Train** (`.github/workflows/scrape-train.yml`) — daily cron at 08:00 UTC. Downloads
-  [sportsdataverse](https://github.com/sportsdataverse/sportsdataverse-data) NBA files
-  (`chiron-fetch-sdv`), verifies each against its published sha256, records every file version in
-  `source_snapshots`, and archives the raw files as a `raw-sdv-<run id>` artifact for 90 days.
-  It then loads them (`chiron-load-sdv`) into the `sdv_player_box`, `sdv_shots` and
-  `sdv_schedule` mirror tables. Each season is validated before anything is written: schema,
-  nulls, constant columns, value ranges, made ≤ attempted, points that add up, NBA teams only,
-  shots per game, and no lost rows compared with the last load. A season that fails stays as it
-  was, the file versions are marked `rejected`, and the workflow fails. Every check result is
-  stored in `data_quality_checks`, and each model run records the snapshot ids it trained on.
-  Unchanged files are skipped. A rejected file version stays rejected until it changes upstream,
-  or until someone runs `chiron-load-sdv --retry-rejected`.
-  Finally it rebuilds `players`, `games`, `player_game_stats` and `shot_events` from the mirror
-  for any season whose data changed, then runs CV and training (`chiron-pipeline --skip-ingest`).
-- **Data Source Spike** (`.github/workflows/spike.yml`) — checks the runner can download and
-  verify the sportsdataverse files
-
-### Ids and coordinates
-
-Players and games use ESPN ids (`players.id` is the ESPN athlete id, `games.id` the ESPN game
-id), the same ids ESPN Fantasy uses. Migration `004` empties every table that held NBA ids, so
-on a database with old stats.nba.com data run `alembic upgrade head` and then `chiron-ingest`.
-
-Shot coordinates are converted from ESPN's raw feet (hoop at x=25, y=1) to NBA's convention:
-tenths of a foot with the hoop at (0, 0). Shot distance comes from the converted coordinates.
-`shot_zone` is left empty; CV derives zones itself. If you change the mapping in
-`ingestion/sdv_domain.py`, bump `MAPPING_VERSION` so every season is rebuilt on the next run
-(`chiron-load-sdv --resync` forces a rebuild).
-
-Required secrets for cloud pipeline:
-
-- `DATABASE_URL` — Neon Postgres connection string (also set on the Render web service)
+- **CI** (`.github/workflows/ci.yml`): lint and tests on pushes and pull requests to `main`.
+- **Refresh Data** (`.github/workflows/refresh-data.yml`): checks the database connection, runs
+  migrations, then `chiron-fetch-sdv` and `chiron-load-sdv`, and archives the raw files.
+  Needs the `DATABASE_URL` secret (the Neon connection string).
+- **Render** (`render.yaml`): Python web service built from `requirements.lock`. It runs
+  migrations, then starts the app. Set `DATABASE_URL` in the Render dashboard.
 
 ## Project Structure
 
 ```
 src/chiron/
-├── ingestion/     # sportsdataverse download, validation, load + ESPN league settings
-├── cv/            # Shot chart heatmaps + OpenCV features
-├── ml/            # EDA, feature engineering, selection, training
-├── api/           # FastAPI + Prometheus
-└── db/            # SQLAlchemy models + Alembic
-monitoring/        # Prometheus + Grafana configs
-powerbi/           # SQL views + connection docs
+├── ingestion/    # sportsdataverse download, validation, mirror load, table rebuild
+├── db/           # SQLAlchemy models and session
+├── api/          # FastAPI app and JSON routes
+└── web/          # Jinja templates and static files
+alembic/          # Database migrations
+scripts/          # App entrypoint, DB connection check, lock file generation
+tests/            # pytest suite with synthetic sportsdataverse fixtures
 ```
 
 ## Tech Stack
 
-- Python 3.11, FastAPI, SQLAlchemy, Alembic, Pydantic
-- pandas, scikit-learn, XGBoost, OpenCV, nba_api, Playwright
-- PostgreSQL, Docker Compose
-- GitHub Actions
+- Python 3.11, FastAPI, Jinja, SQLAlchemy, Alembic, Pydantic
+- pandas, pyarrow, httpx
+- PostgreSQL (Neon), Render, Docker Compose, GitHub Actions
 
 
 

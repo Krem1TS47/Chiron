@@ -5,16 +5,10 @@ from sqlalchemy import create_engine, delete, func, select
 from sqlalchemy.orm import sessionmaker
 
 from chiron.db.base import Base
-from chiron.db.models import (
-    DataQualityCheck,
-    SdvPlayerBox,
-    SdvSchedule,
-    SdvShot,
-    SourceSnapshot,
-)
-from chiron.ingestion.sdv_loader import load_from_raw_dir, loaded_snapshot_ids
+from chiron.db.models import DataQualityCheck, SdvPlayerBox, SdvSchedule, SourceSnapshot
+from chiron.ingestion.sdv_loader import load_from_raw_dir
 from chiron.ingestion.validation import find_constant_columns
-from tests.sdv_fixtures import SHOTS_PER_GAME, make_tables, write_raw_dir
+from tests.sdv_fixtures import PLAYERS_PER_TEAM, make_tables, write_raw_dir
 
 SEASON = 2027
 
@@ -45,9 +39,8 @@ def test_clean_season_loads_and_reload_is_skipped(session, tmp_path):
     tables = make_tables(SEASON)
     result = _load(session, tmp_path, tables, "run-1")
     assert result.status == "loaded", result.report.failures
-    assert result.rows == {"schedule": 30, "player_box": 600, "shots": 30 * SHOTS_PER_GAME}
-    assert _count(session, SdvShot) == 30 * SHOTS_PER_GAME  # free throws excluded
-    assert len(loaded_snapshot_ids(session)) == 3
+    assert result.rows == {"schedule": 30, "player_box": 30 * 2 * PLAYERS_PER_TEAM}
+    assert set(session.scalars(select(SourceSnapshot.status))) == {"loaded"}
     assert _count(session, DataQualityCheck) > 0
 
     again = _load(session, tmp_path, tables, "run-2")
@@ -86,10 +79,10 @@ def test_constant_column_rejects_and_keeps_mirror_empty(session, tmp_path):
 
 def test_missing_column_fails_schema(session, tmp_path):
     tables = make_tables(SEASON)
-    tables["shots"] = tables["shots"].drop(columns=["coordinate_x_raw"])
+    tables["schedule"] = tables["schedule"].drop(columns=["home_score"])
     result = _load(session, tmp_path, tables)
     assert result.status == "rejected"
-    assert "shots.schema" in _failed_checks(result)
+    assert "schedule.schema" in _failed_checks(result)
 
 
 def test_points_that_do_not_reconcile_are_rejected(session, tmp_path):
@@ -100,27 +93,29 @@ def test_points_that_do_not_reconcile_are_rejected(session, tmp_path):
     assert "player_box.points_reconcile" in _failed_checks(result)
 
 
-def test_few_short_games_warn_but_many_reject(session, tmp_path):
-    def shorten(tables, n_games):
-        shots = tables["shots"]
-        short = shots["game_id"].isin(shots["game_id"].unique()[:n_games]) & (
-            shots["sequence_number"] >= 60
-        )
-        tables["shots"] = shots[~short]
+def test_few_short_handed_games_warn_but_many_reject(session, tmp_path):
+    def bench_team(tables, n_games):
+        box = tables["player_box"]
+        games = box["game_id"].unique()[:n_games]
+        first_team = box["team_id"] == box.groupby("game_id")["team_id"].transform("first")
+        benched = box["game_id"].isin(games) & first_team & (box["athlete_id"] % 100 < 5)
+        box.loc[benched, "did_not_play"] = True
         return tables
 
-    warned = _load(session, tmp_path, shorten(make_tables(SEASON, n_games=60), 1), "one")
-    assert warned.status == "loaded"
-    assert "fga_per_game" in {w.check for w in warned.report.warnings}
+    warned = _load(session, tmp_path, bench_team(make_tables(SEASON, n_games=60), 1), "one")
+    assert warned.status == "loaded", warned.report.failures
+    assert "players_per_team" in {w.check for w in warned.report.warnings}
 
-    rejected = _load(session, tmp_path, shorten(make_tables(SEASON, n_games=60, seed=1), 5), "five")
-    assert "shots.fga_per_game" in _failed_checks(rejected)
+    rejected = _load(
+        session, tmp_path, bench_team(make_tables(SEASON, n_games=60, seed=1), 5), "five"
+    )
+    assert "player_box.players_per_team" in _failed_checks(rejected)
 
 
 def test_republish_that_drops_games_is_rejected_and_old_rows_kept(session, tmp_path):
     tables = make_tables(SEASON)
     assert _load(session, tmp_path, tables, "first").status == "loaded"
-    before = _count(session, SdvShot)
+    before = _count(session, SdvPlayerBox)
 
     shrunk = make_tables(SEASON)
     keep = shrunk["schedule"]["game_id"].iloc[:-2]
@@ -129,8 +124,8 @@ def test_republish_that_drops_games_is_rejected_and_old_rows_kept(session, tmp_p
     result = _load(session, tmp_path, shrunk, "second")
 
     assert result.status == "rejected"
-    assert "shots.no_row_loss" in _failed_checks(result)
-    assert _count(session, SdvShot) == before
+    assert "player_box.no_row_loss" in _failed_checks(result)
+    assert _count(session, SdvPlayerBox) == before
 
 
 def test_previously_rejected_version_needs_explicit_retry(session, tmp_path):
@@ -154,9 +149,9 @@ def test_find_constant_columns_needs_enough_rows():
 def test_emptied_mirror_is_reloaded_even_though_snapshots_say_loaded(session, tmp_path):
     tables = make_tables(SEASON)
     assert _load(session, tmp_path, tables, "first").status == "loaded"
-    session.execute(delete(SdvShot))
+    session.execute(delete(SdvPlayerBox))
     session.commit()
 
     again = _load(session, tmp_path, tables, "second")
     assert again.status == "loaded"
-    assert _count(session, SdvShot) == 30 * SHOTS_PER_GAME
+    assert _count(session, SdvPlayerBox) == 30 * 2 * PLAYERS_PER_TEAM

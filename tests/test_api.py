@@ -37,12 +37,6 @@ def test_health_endpoint_structure():
     assert "database" in data
 
 
-def test_metrics_endpoint():
-    response = client.get("/metrics")
-    assert response.status_code == 200
-    assert b"chiron_http" in response.content or b"python" in response.content
-
-
 def test_list_players_empty():
     response = client.get("/api/v1/players")
     assert response.status_code == 200
@@ -55,32 +49,23 @@ def test_pipeline_status_empty():
     assert response.json() == []
 
 
-def test_dashboard_home():
+def test_home_page():
     response = client.get("/")
     assert response.status_code == 200
     assert b"Chiron" in response.content
     assert b"/docs" in response.content
 
 
-def test_dashboard_player_page():
+def test_players_listed():
     session = TestingSessionLocal()
-    session.add(Player(id=2544, full_name="LeBron James", team_abbrev="LAL", position="F"))
+    session.add(Player(id=1966, full_name="LeBron James", team_abbrev="LAL", position="F"))
     session.commit()
     session.close()
 
-    response = client.get("/players/2544")
-    assert response.status_code == 200
-    assert b"LeBron James" in response.content
-
     listed = client.get("/api/v1/players")
     assert listed.status_code == 200
-    names = [row["full_name"] for row in listed.json()]
-    assert "LeBron James" in names
-
-
-def test_dashboard_player_not_found():
-    response = client.get("/players/999999")
-    assert response.status_code == 404
+    assert [row["full_name"] for row in listed.json()] == ["LeBron James"]
+    assert b"1 players loaded" in client.get("/").content
 
 
 def test_normalize_database_url_hosted():

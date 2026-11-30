@@ -1,15 +1,17 @@
 services:
   - type: web
     name: chiron
-    runtime: docker
-    dockerfilePath: Dockerfile.api
-    dockerContext: .
+    runtime: python
     branch: main
     autoDeploy: true
+    buildCommand: pip install -r requirements.lock && pip install --no-deps . && pip check
+    startCommand: sh scripts/api-entrypoint.sh
     healthCheckPath: /health
     envVars:
       # Neon connection string, set in the Render dashboard.
       - key: DATABASE_URL
         sync: false
+      - key: PYTHON_VERSION
+        value: "3.11.18"
       - key: PYTHONUNBUFFERED
         value: "1"

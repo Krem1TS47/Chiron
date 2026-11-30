@@ -23,7 +23,7 @@ jobs:
           pip check
 
       - name: Ruff lint
-        run: ruff check src tests
+        run: ruff check src tests scripts
 
       - name: Run tests
         run: pytest tests/ -v

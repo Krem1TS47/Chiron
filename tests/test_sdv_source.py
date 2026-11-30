@@ -87,13 +87,13 @@ def test_resolve_assets_parses_digest_and_timestamp():
 
 
 def test_resolve_assets_missing_file_raises():
-    with pytest.raises(SourceIntegrityError, match="play_by_play_2027.parquet"):
-        resolve_assets(_api(drop="play_by_play_2027.parquet"), SEASONS)
+    with pytest.raises(SourceIntegrityError, match="nba_schedule_2027.parquet"):
+        resolve_assets(_api(drop="nba_schedule_2027.parquet"), SEASONS)
 
 
 def test_fetch_sources_verifies_and_writes_manifest(tmp_path):
     files = fetch_sources(SEASONS, tmp_path, api=_api(), downloader=_downloader())
-    assert len(files) == 6
+    assert len(files) == len(DATASETS) * len(SEASONS)
     assert all(f.digest_verified for f in files)
     assert files[0].path.read_bytes() == _content(files[0].asset.name)
     manifest = json.loads((tmp_path / "manifest.json").read_text())
@@ -138,7 +138,8 @@ def test_record_snapshots_dedupes_same_version(session, tmp_path):
     files = _files(tmp_path)
     record_snapshots(session, files, current_season=2027)
     record_snapshots(session, files, current_season=2027)
-    assert session.scalar(select(func.count()).select_from(SourceSnapshot)) == 6
+    snapshots = session.scalar(select(func.count()).select_from(SourceSnapshot))
+    assert snapshots == len(DATASETS) * len(SEASONS)
 
 
 def test_record_snapshots_current_season_update_is_normal(session, tmp_path):

@@ -10,13 +10,12 @@ import pandas as pd
 from chiron.ingestion.sdv_source import DATASETS, DownloadedFile, ReleaseAsset, write_manifest
 
 PLAYERS_PER_TEAM = 10
-SHOTS_PER_GAME = 150
 
 
 def make_tables(season: int, n_games: int = 30, seed: int = 0) -> dict[str, pd.DataFrame]:
     rng = np.random.default_rng(seed + season)
     first_day = date(season - 1, 11, 1)
-    schedule, box, pbp = [], [], []
+    schedule, box = [], []
 
     for i in range(n_games):
         game_id = season * 10_000 + i
@@ -111,41 +110,15 @@ def make_tables(season: int, n_games: int = 30, seed: int = 0) -> dict[str, pd.D
             }
         )
 
-        for j in range(SHOTS_PER_GAME + 6):
-            team = home if j % 2 else away
-            free_throw = j >= SHOTS_PER_GAME
-            pbp.append(
-                {
-                    "game_id": game_id,
-                    "season": season,
-                    "season_type": 2,
-                    "id": game_id * 1000 + j,
-                    "sequence_number": j,
-                    "period": 1 + j * 4 // (SHOTS_PER_GAME + 6),
-                    "clock_minutes": int(rng.integers(0, 12)),
-                    "clock_seconds": float(rng.integers(0, 60)),
-                    "athlete_id_1": float(team * 100 + int(rng.integers(0, PLAYERS_PER_TEAM - 1))),
-                    "team_id": float(team),
-                    "type_text": "Free Throw 1 of 2" if free_throw else "Jump Shot",
-                    "shooting_play": True,
-                    "scoring_play": bool(rng.integers(0, 2)),
-                    "score_value": 1 if free_throw else int(rng.choice([2, 3])),
-                    "coordinate_x_raw": float(rng.integers(0, 51)),
-                    "coordinate_y_raw": float(rng.integers(-1, 40)),
-                }
-            )
-
     return {
         "schedule": pd.DataFrame(schedule),
         "player_box": pd.DataFrame(box),
-        "shots": pd.DataFrame(pbp),
     }
 
 
 _FILE_FOR = {
     "player_box": DATASETS[0],
-    "shots": DATASETS[1],
-    "schedule": DATASETS[2],
+    "schedule": DATASETS[1],
 }
 
 

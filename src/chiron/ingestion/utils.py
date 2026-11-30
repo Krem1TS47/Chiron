@@ -1,5 +1,4 @@
 import logging
-import time
 from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
@@ -28,7 +27,3 @@ def update_pipeline_metadata(
     record.updated_at = now
     session.commit()
     logger.info("Pipeline %s status=%s success=%s", pipeline_name, status, success)
-
-
-def rate_limit(seconds: float = 0.6) -> None:
-    time.sleep(seconds)

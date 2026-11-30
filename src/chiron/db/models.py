@@ -33,7 +33,6 @@ class Player(Base):
     )
 
     game_stats: Mapped[list["PlayerGameStat"]] = relationship(back_populates="player")
-    shot_events: Mapped[list["ShotEvent"]] = relationship(back_populates="player")
 
 
 class Game(Base):
@@ -69,117 +68,10 @@ class PlayerGameStat(Base):
     fg3_attempted: Mapped[int | None] = mapped_column(Integer)
     ft_made: Mapped[int | None] = mapped_column(Integer)
     ft_attempted: Mapped[int | None] = mapped_column(Integer)
-    usage_pct: Mapped[float | None] = mapped_column(Float)
-    pace: Mapped[float | None] = mapped_column(Float)
-    efg_pct: Mapped[float | None] = mapped_column(Float)
-    ts_pct: Mapped[float | None] = mapped_column(Float)
-    fantasy_points: Mapped[float | None] = mapped_column(Float)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     player: Mapped["Player"] = relationship(back_populates="game_stats")
     game: Mapped["Game"] = relationship(back_populates="player_stats")
-
-
-class ShotEvent(Base):
-    __tablename__ = "shot_events"
-    __table_args__ = (UniqueConstraint("player_id", "game_id", "event_num", name="uq_shot_event"),)
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    player_id: Mapped[int] = mapped_column(ForeignKey("players.id"), nullable=False, index=True)
-    game_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
-    event_num: Mapped[int] = mapped_column(Integer, nullable=False)
-    period: Mapped[int | None] = mapped_column(Integer)
-    minutes_remaining: Mapped[int | None] = mapped_column(Integer)
-    seconds_remaining: Mapped[int | None] = mapped_column(Integer)
-    x: Mapped[float | None] = mapped_column(Float)
-    y: Mapped[float | None] = mapped_column(Float)
-    shot_distance: Mapped[float | None] = mapped_column(Float)
-    shot_made: Mapped[bool] = mapped_column(default=False)
-    shot_zone: Mapped[str | None] = mapped_column(String(64))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-    player: Mapped["Player"] = relationship(back_populates="shot_events")
-
-
-class ShotChartImage(Base):
-    __tablename__ = "shot_chart_images"
-    __table_args__ = (
-        UniqueConstraint("player_id", "as_of_date", "window_games", name="uq_shot_chart_image"),
-    )
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    player_id: Mapped[int] = mapped_column(ForeignKey("players.id"), nullable=False, index=True)
-    as_of_date: Mapped[date] = mapped_column(Date, nullable=False)
-    window_games: Mapped[int] = mapped_column(Integer, nullable=False)
-    image_path: Mapped[str] = mapped_column(String(512), nullable=False)
-    source: Mapped[str] = mapped_column(String(32), default="generated")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-
-class CVFeature(Base):
-    __tablename__ = "cv_features"
-    __table_args__ = (
-        UniqueConstraint("player_id", "as_of_date", "window_games", name="uq_cv_features"),
-    )
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    player_id: Mapped[int] = mapped_column(ForeignKey("players.id"), nullable=False, index=True)
-    as_of_date: Mapped[date] = mapped_column(Date, nullable=False)
-    window_games: Mapped[int] = mapped_column(Integer, nullable=False)
-    zone_efficiency_score: Mapped[float | None] = mapped_column(Float)
-    hot_zone_density: Mapped[float | None] = mapped_column(Float)
-    shot_dispersion: Mapped[float | None] = mapped_column(Float)
-    rim_pressure_index: Mapped[float | None] = mapped_column(Float)
-    left_right_bias: Mapped[float | None] = mapped_column(Float)
-    cv_overall_shooting_score: Mapped[float | None] = mapped_column(Float)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-
-class EngineeredFeature(Base):
-    __tablename__ = "engineered_features"
-    __table_args__ = (
-        UniqueConstraint("player_id", "game_id", name="uq_engineered_features"),
-    )
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    player_id: Mapped[int] = mapped_column(ForeignKey("players.id"), nullable=False, index=True)
-    game_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
-    feature_version: Mapped[str] = mapped_column(String(32), default="v1")
-    features: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-
-class ModelRun(Base):
-    __tablename__ = "model_runs"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    model_name: Mapped[str] = mapped_column(String(64), nullable=False)
-    model_version: Mapped[str] = mapped_column(String(32), nullable=False)
-    trained_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    metrics: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    feature_manifest: Mapped[list[str]] = mapped_column(JSON, default=list)
-    model_path: Mapped[str | None] = mapped_column(String(512))
-    is_active: Mapped[bool] = mapped_column(default=True)
-    # source_snapshots rows the training data was loaded from.
-    source_snapshot_ids: Mapped[list[int] | None] = mapped_column(JSON)
-
-
-class FantasyProjection(Base):
-    __tablename__ = "fantasy_projections"
-    __table_args__ = (
-        UniqueConstraint("player_id", "game_id", "model_run_id", name="uq_fantasy_projection"),
-    )
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    player_id: Mapped[int] = mapped_column(ForeignKey("players.id"), nullable=False, index=True)
-    game_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
-    model_run_id: Mapped[int] = mapped_column(ForeignKey("model_runs.id"), nullable=False)
-    p10: Mapped[float | None] = mapped_column(Float)
-    p50: Mapped[float | None] = mapped_column(Float)
-    p90: Mapped[float | None] = mapped_column(Float)
-    sim_mean: Mapped[float | None] = mapped_column(Float)
-    sim_std: Mapped[float | None] = mapped_column(Float)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class PipelineMetadata(Base):
@@ -259,31 +151,6 @@ class SdvPlayerBox(Base):
     snapshot_id: Mapped[int] = mapped_column(ForeignKey("source_snapshots.id"), nullable=False)
 
 
-class SdvShot(Base):
-    """Mirror of sportsdataverse field-goal attempts (free throws excluded)."""
-
-    __tablename__ = "sdv_shots"
-    __table_args__ = (UniqueConstraint("game_id", "play_id", name="uq_sdv_shot"),)
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    season: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
-    season_type: Mapped[int] = mapped_column(Integer, nullable=False)
-    game_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
-    play_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
-    sequence_number: Mapped[int | None] = mapped_column(Integer)
-    period: Mapped[int | None] = mapped_column(Integer)
-    clock_minutes: Mapped[int | None] = mapped_column(Integer)
-    clock_seconds: Mapped[float | None] = mapped_column(Float)
-    athlete_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
-    team_id: Mapped[int] = mapped_column(Integer, nullable=False)
-    shot_type: Mapped[str | None] = mapped_column(String(64))
-    made: Mapped[bool] = mapped_column(Boolean, nullable=False)
-    score_value: Mapped[int | None] = mapped_column(Integer)
-    x_raw: Mapped[float] = mapped_column(Float, nullable=False)
-    y_raw: Mapped[float] = mapped_column(Float, nullable=False)
-    snapshot_id: Mapped[int] = mapped_column(ForeignKey("source_snapshots.id"), nullable=False)
-
-
 class SdvSchedule(Base):
     """Mirror of the sportsdataverse schedule (official NBA games, played or not)."""
 
@@ -311,9 +178,7 @@ class DataQualityCheck(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     run_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    checked_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     season: Mapped[int | None] = mapped_column(Integer)
     dataset: Mapped[str] = mapped_column(String(64), nullable=False)
     check_name: Mapped[str] = mapped_column(String(64), nullable=False)
