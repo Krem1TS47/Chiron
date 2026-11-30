@@ -1,9 +1,10 @@
 """Download and verify sportsdataverse NBA release files.
 
 Each file's sha256 is checked against the digest GitHub publishes for the release
-asset, every version is recorded in ``source_snapshots``, and the raw files are
-kept on disk (archived by the workflow) so a later republish cannot silently
-replace what was analyzed.
+asset and every version is recorded in ``source_snapshots``. Each version is
+copied to the archive directory the first time it is seen, and the workflow
+uploads that as the run's artifact, so a later republish cannot silently replace
+what was analyzed.
 """
 
 import argparse
@@ -11,14 +12,15 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import sys
 import time
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.orm import Session
 
 from chiron.config import compute_nba_season, get_settings, sdv_season
@@ -36,6 +38,9 @@ DATASETS: tuple[tuple[str, str], ...] = (
 )
 
 DOWNLOAD_ATTEMPTS = 3
+# Matches retention-days on the workflow's artifact upload.
+ARTIFACT_RETENTION_DAYS = 90
+ARCHIVE_REFRESH_DAYS = 80
 _CHUNK = 1 << 20
 
 
@@ -63,10 +68,12 @@ class DownloadedFile:
     digest_verified: bool
 
 
-def seasons_to_fetch(nba_season: str | None = None) -> list[int]:
-    """Current and previous sportsdataverse seasons, oldest first."""
-    current = sdv_season(nba_season or get_settings().nba_season or compute_nba_season())
-    return [current - 1, current]
+def seasons_to_fetch(nba_season: str | None = None, history: int | None = None) -> list[int]:
+    """The current season, last season and ``history`` seasons before it, oldest first."""
+    settings = get_settings()
+    current = sdv_season(nba_season or settings.nba_season or compute_nba_season())
+    history = settings.history_seasons if history is None else history
+    return list(range(current - 1 - history, current + 1))
 
 
 def _parse_digest(digest: str | None) -> str | None:
@@ -272,6 +279,47 @@ def record_snapshots(
     return rows
 
 
+def files_to_archive(
+    session: Session, files: list[DownloadedFile], now: datetime
+) -> list[DownloadedFile]:
+    """Versions never archived, or whose last archive is near the artifact expiry.
+
+    Workflow artifacts expire after ARTIFACT_RETENTION_DAYS, so a version that
+    never changes (a finished season) is archived again before its copy expires.
+    """
+    keys = [(f.asset.name, f.sha256) for f in files]
+    rows = session.execute(
+        select(SourceSnapshot.asset_name, SourceSnapshot.sha256, SourceSnapshot.archived_at).where(
+            tuple_(SourceSnapshot.asset_name, SourceSnapshot.sha256).in_(keys)
+        )
+    ).all()
+    archived = {(name, sha): at for name, sha, at in rows}
+    due = now - timedelta(days=ARCHIVE_REFRESH_DAYS)
+    chosen = []
+    for f in files:
+        last = archived.get((f.asset.name, f.sha256))
+        if last is not None and last.tzinfo is None:
+            last = last.replace(tzinfo=timezone.utc)  # SQLite drops tzinfo
+        if last is None or last < due:
+            chosen.append(f)
+    return chosen
+
+
+def archive_files(files: list[DownloadedFile], raw_root: Path, archive_root: Path) -> Path:
+    """Copy ``files`` and the run's full manifest into ``archive_root``.
+
+    The manifest still lists every file the run used, so files not copied here
+    are found by sha256 in an earlier run's archive.
+    """
+    archive_root.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(raw_root / "manifest.json", archive_root / "manifest.json")
+    for f in files:
+        target = archive_root / f.path.relative_to(raw_root)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(f.path, target)
+    return archive_root
+
+
 def _annotate_error(message: str) -> None:
     logger.error(message)
     if os.environ.get("GITHUB_ACTIONS"):
@@ -294,6 +342,7 @@ def main() -> None:
     seasons = sorted(args.season) if args.season else seasons_to_fetch(settings.nba_season)
     run_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     dest = args.dest or Path(settings.raw_data_dir) / run_date
+    archive = Path(settings.archive_dir) / run_date
 
     try:
         files = fetch_sources(seasons, dest, token=settings.github_token or None)
@@ -301,16 +350,28 @@ def main() -> None:
         _annotate_error(f"sportsdataverse fetch failed: {exc}")
         sys.exit(1)
 
-    if not args.no_db:
+    if args.no_db:
+        chosen = files  # Without the database there is no archive history.
+        archive_files(chosen, dest, archive)
+    else:
         from chiron.db.session import get_session_factory
 
         session = get_session_factory()()
         try:
-            record_snapshots(session, files, current_season=max(seasons))
+            now = datetime.now(timezone.utc)
+            chosen = files_to_archive(session, files, now)
+            archive_files(chosen, dest, archive)
+            rows = record_snapshots(session, files, current_season=max(seasons))
+            names = {(f.asset.name, f.sha256) for f in chosen}
+            for row in rows:
+                if (row.asset_name, row.sha256) in names:
+                    row.archived_at = now
+            session.commit()
         finally:
             session.close()
 
     logger.info("Fetched %d files for seasons %s into %s", len(files), seasons, dest)
+    logger.info("Archived %d file versions into %s", len(chosen), archive)
 
 
 if __name__ == "__main__":

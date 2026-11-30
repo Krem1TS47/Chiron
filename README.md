@@ -18,7 +18,7 @@ Chiron is an NBA fantasy analytics project that collects third-party player data
 sportsdataverse-data (GitHub releases: player box scores, schedules)
    │  chiron-fetch-sdv: download, verify sha256, record in source_snapshots
    ▼
-Raw files ──▶ GitHub Actions artifact raw-sdv-<run id> (kept 90 days)
+Raw files ──▶ new versions to GitHub Actions artifact raw-sdv-<run id> (kept 90 days)
    │  chiron-load-sdv: validate, then replace the season in one transaction
    ▼
 Mirror tables (sdv_player_box, sdv_schedule) + data_quality_checks
@@ -26,11 +26,13 @@ Mirror tables (sdv_player_box, sdv_schedule) + data_quality_checks
    ▼
 Chiron tables (players, games, player_game_stats) ──▶ FastAPI app on Render
    │  chiron-check-freshness: compare with the schedule
+   │  chiron-project: features, backtest, per-category projections
    ▼
-data_quality_checks + pipeline_metadata (the workflow fails on an error)
+projection_runs + player_projections ──▶ /api/v1/projections
 ```
 
-- **Data:** NBA box scores and schedules for the current and previous season, from
+- **Data:** NBA box scores and schedules for the current season, last season and the 3 seasons
+  before it (`HISTORY_SEASONS`, used to train the projection models), from
   [sportsdataverse](https://github.com/sportsdataverse/sportsdataverse-data) (ESPN data).
   Players and games use ESPN ids.
 - **Database:** Postgres. Neon in the cloud, Docker Compose locally.
@@ -40,7 +42,10 @@ data_quality_checks + pipeline_metadata (the workflow fails on an error)
 ### Data safeguards
 
 - **Pinned inputs:** every downloaded file is checked against the sha256 GitHub publishes for it
-  and recorded in `source_snapshots`. Raw files are archived as a workflow artifact for 90 days.
+  and recorded in `source_snapshots`. A run archives a file version as its workflow artifact
+  (kept 90 days) only if that version is new, or if its last archived copy is 80 days old. Every
+  version therefore always has a copy that hasn't expired, while unchanged past seasons aren't
+  re-uploaded daily. Each artifact's `manifest.json` lists every file the run used, by sha256.
 - **Validation before load:** a season is checked before anything is written. The checks cover
   schema, nulls, constant columns, value ranges, made ≤ attempted, points that add up, NBA teams
   only, players per team, and no lost rows compared with the last load. Results go to
@@ -55,10 +60,37 @@ data_quality_checks + pipeline_metadata (the workflow fails on an error)
   tables with the schedule. It fails the workflow if a completed game is missing player stats
   36 hours after it started, if the newest game with stats is more than a day behind the
   schedule, or if, during the season, a mirrored file was last published upstream more than
-  48 hours ago. Games from the last 7 days that are past their start but not marked completed (usually
-  postponements) are warnings. When no
-  games were scheduled in the last 7 days, the upstream age check is skipped. Results go to
-  `data_quality_checks` (dataset `freshness`).
+  48 hours ago. Games from the last 7 days that are past their start but not marked completed
+  (usually postponements) are warnings. When no games were scheduled in the last 7 days, the
+  upstream age check is skipped. Results go to `data_quality_checks` (dataset `freshness`).
+
+### Projections
+
+`chiron-project` projects each player's per-game stats over their next 10 games played, for
+the eight categories (PTS, REB, AST, STL, BLK, 3PM, FG%, FT%) plus minutes. FG% and FT% are
+projected as makes and attempts, because a team's percentage is total makes over total attempts.
+
+- **Features** (`projections/features.py`) use only games before the one being predicted:
+  averages over the last 5 and 10 games, a recent-form average, this season's and last season's
+  averages, games played, rest days and how far into the season it is.
+- **Baseline:** this season's average blended with last season's. The weight on this season is
+  `games this season / (games this season + min(games last season, 10))`, so last season counts as
+  at most 10 games. The numbers behind it are stored with each projection (`inputs`) so that
+  explanations can quote them.
+- **Models** (`projections/model.py`): one gradient-boosted model per stat (scikit-learn). Each run
+  backtests on the latest quarter of games, training only on targets that end before that period.
+  A model replaces the baseline for a stat only if its error is at least 1% lower. Makes and
+  attempts share one choice, judged on the percentage they imply. The results are stored in
+  `projection_runs.backtest`.
+- **Checks:** a run must project at least 50 players, with no missing, negative or implausible
+  values. Otherwise it is stored as `rejected` without projections, the previous run stays
+  current, and the workflow fails.
+- **Assumptions:** projections are per game played. They do not cover missed games, injuries or
+  the schedule. Playoff and play-in games count in the averages.
+- **Retention:** player projection rows are kept for 30 days, and the current run's are never
+  deleted. Older runs keep their `projection_runs` row (methods and backtest) and are marked
+  `pruned`.
+- If you change features, targets or model settings, bump `MODEL_VERSION`. It is recorded on each run.
 
 ## Quick Start
 
@@ -67,6 +99,7 @@ cp .env.example .env
 docker compose up -d                                 # Postgres + app on http://localhost:8000
 docker compose run --rm api chiron-fetch-sdv         # download and verify the files
 docker compose run --rm api chiron-load-sdv          # validate and load them
+docker compose run --rm api chiron-project           # train, backtest and project
 ```
 
 The app runs migrations on start. API docs are at http://localhost:8000/docs.
@@ -97,14 +130,17 @@ Builds run `pip check`, so a stale lock fails the build.
 | GET | `/health` | Health check, including the database |
 | GET | `/api/v1/players` | Players with team and position |
 | GET | `/api/v1/pipeline/status` | Last run of each pipeline |
+| GET | `/api/v1/projections` | Current per-game projections (`?player_id=`, `?include_inputs=true`) |
+| GET | `/api/v1/projections/run` | Current run: method per stat and backtest results |
 
 ## Deployment
 
 - **CI** (`.github/workflows/ci.yml`): lint and tests on pushes and pull requests to `main`.
 - **Refresh Data** (`.github/workflows/refresh-data.yml`): checks the database connection, runs
-  migrations, then `chiron-fetch-sdv`, `chiron-load-sdv` and `chiron-check-freshness`, and
-  archives the raw files. Any failed check fails the run. GitHub emails failed scheduled runs to
-  whoever last changed the cron schedule, and the errors appear as annotations on the run. Needs the `DATABASE_URL` secret (the Neon connection string).
+  migrations, then `chiron-fetch-sdv`, `chiron-load-sdv`, `chiron-check-freshness` and
+  `chiron-project`, and archives the raw files. Any failed check fails the run. GitHub emails
+  failed scheduled runs to whoever last changed the cron schedule, and the errors appear as
+  annotations on the run. Needs the `DATABASE_URL` secret (the Neon connection string).
 - **Render** (`render.yaml`): Python web service built from `requirements.lock`. It runs
   migrations, then starts the app. Set `DATABASE_URL` in the Render dashboard.
 
@@ -113,6 +149,8 @@ Builds run `pip check`, so a stale lock fails the build.
 ```
 src/chiron/
 ├── ingestion/    # sportsdataverse download, validation, mirror load, table rebuild, freshness
+├── projections/  # features, baseline, per-stat models and backtest, projection runs
+├── categories.py # the eight categories and the stats behind them
 ├── db/           # SQLAlchemy models and session
 ├── api/          # FastAPI app and JSON routes
 └── web/          # Jinja templates and static files
@@ -124,7 +162,7 @@ tests/            # pytest suite with synthetic sportsdataverse fixtures
 ## Tech Stack
 
 - Python 3.11, FastAPI, Jinja, SQLAlchemy, Alembic, Pydantic
-- pandas, pyarrow, httpx
+- pandas, pyarrow, httpx, scikit-learn
 - PostgreSQL (Neon), Render, Docker Compose, GitHub Actions
 
 

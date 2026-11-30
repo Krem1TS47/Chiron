@@ -20,6 +20,7 @@ dependencies = [
     "pandas>=2.2.3",
     "pyarrow>=18.0.0",
     "httpx>=0.28.0",
+    "scikit-learn>=1.5.0",
 ]
 
 [project.optional-dependencies]
@@ -32,6 +33,7 @@ dev = [
 chiron-fetch-sdv = "chiron.ingestion.sdv_source:main"
 chiron-load-sdv = "chiron.ingestion.sdv_loader:main"
 chiron-check-freshness = "chiron.ingestion.freshness:main"
+chiron-project = "chiron.projections.run:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

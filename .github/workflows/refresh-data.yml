@@ -54,11 +54,18 @@ jobs:
               if: ${{ !cancelled() && (steps.load.outcome == 'success' || steps.load.outcome == 'failure') }}
               run: chiron-check-freshness
 
-            - name: Archive raw downloads
+            # Projections come from whatever the tables hold, so a late feed still
+            # gets projections from the last good data.
+            - name: Train, backtest and store projections
+              if: ${{ !cancelled() && (steps.load.outcome == 'success' || steps.load.outcome == 'failure') }}
+              run: chiron-project
+
+            # Only file versions first seen in this run; older versions are in earlier artifacts.
+            - name: Archive new raw file versions
               uses: actions/upload-artifact@v4
               if: always()
               with:
                   name: raw-sdv-${{ github.run_id }}
-                  path: data/raw/
+                  path: data/archive/
                   retention-days: 90
                   if-no-files-found: ignore

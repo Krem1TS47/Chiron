@@ -21,6 +21,10 @@ class Settings(BaseSettings):
     database_url: str = "postgresql://chiron:chiron@localhost:5432/chiron"
     nba_season: str = Field(default_factory=compute_nba_season)
     raw_data_dir: str = "data/raw"
+    # Raw files first seen in a run, uploaded by the workflow as that run's artifact.
+    archive_dir: str = "data/archive"
+    # Completed seasons loaded before last season, for training the projection models.
+    history_seasons: int = Field(default=3, ge=0)
     github_token: str = ""
 
     @field_validator("nba_season", mode="before")

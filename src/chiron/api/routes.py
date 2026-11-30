@@ -1,8 +1,9 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from chiron.db.models import PipelineMetadata, Player
+from chiron.categories import PERCENTAGES, PROJECTED_STATS
+from chiron.db.models import PipelineMetadata, Player, PlayerProjection, ProjectionRun
 from chiron.db.session import get_db
 
 router = APIRouter()
@@ -35,3 +36,69 @@ def pipeline_status(db: Session = Depends(get_db)):
         }
         for row in rows
     ]
+
+
+def _current_run(db: Session) -> ProjectionRun:
+    run = db.scalar(select(ProjectionRun).where(ProjectionRun.is_current))
+    if run is None:
+        raise HTTPException(status_code=404, detail="No projections yet; run chiron-project")
+    return run
+
+
+def _run_summary(run: ProjectionRun) -> dict:
+    return {
+        "id": run.id,
+        "as_of_date": run.as_of_date.isoformat(),
+        "season": run.season,
+        "model_version": run.model_version,
+        "horizon_games": run.horizon_games,
+        "methods": run.methods,
+    }
+
+
+def _ratio(made: float, attempted: float) -> float | None:
+    return round(made / attempted, 4) if attempted else None
+
+
+@router.get("/projections/run")
+def projection_run(db: Session = Depends(get_db)):
+    """The current projection run, including how each stat backtested."""
+    run = _current_run(db)
+    return {**_run_summary(run), "backtest": run.backtest}
+
+
+@router.get("/projections")
+def list_projections(
+    player_id: int | None = None,
+    include_inputs: bool = False,
+    db: Session = Depends(get_db),
+):
+    """Projected per-game stats over each player's next games, from the current run."""
+    run = _current_run(db)
+    stmt = (
+        select(PlayerProjection, Player)
+        .join(Player, Player.id == PlayerProjection.player_id)
+        .where(PlayerProjection.projection_run_id == run.id)
+        .order_by(PlayerProjection.points.desc())
+    )
+    if player_id is not None:
+        stmt = stmt.where(PlayerProjection.player_id == player_id)
+    players = []
+    for projection, player in db.execute(stmt).all():
+        stats = {s: round(getattr(projection, s), 3) for s in PROJECTED_STATS}
+        for category, (made, attempted) in PERCENTAGES.items():
+            stats[category] = _ratio(getattr(projection, made), getattr(projection, attempted))
+        row = {
+            "player_id": player.id,
+            "full_name": player.full_name,
+            "team_abbrev": player.team_abbrev,
+            "position": player.position,
+            "games_season": projection.games_season,
+            "games_prev_season": projection.games_prev_season,
+            "last_game_date": projection.last_game_date.isoformat(),
+            "per_game": stats,
+        }
+        if include_inputs:
+            row["inputs"] = projection.inputs
+        players.append(row)
+    return {"run": _run_summary(run), "players": players}

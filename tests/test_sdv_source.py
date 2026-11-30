@@ -1,5 +1,6 @@
 import hashlib
 import json
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -9,10 +10,13 @@ from sqlalchemy.orm import sessionmaker
 from chiron.db.base import Base
 from chiron.db.models import SourceSnapshot
 from chiron.ingestion.sdv_source import (
+    ARCHIVE_REFRESH_DAYS,
     DATASETS,
     SourceIntegrityError,
+    archive_files,
     download_asset,
     fetch_sources,
+    files_to_archive,
     record_snapshots,
     resolve_assets,
     seasons_to_fetch,
@@ -73,8 +77,9 @@ def session():
         yield s
 
 
-def test_seasons_to_fetch_is_previous_and_current():
-    assert seasons_to_fetch("2026-27") == [2026, 2027]
+def test_seasons_to_fetch_includes_history_before_last_season():
+    assert seasons_to_fetch("2026-27", history=0) == [2026, 2027]
+    assert seasons_to_fetch("2026-27", history=3) == [2023, 2024, 2025, 2026, 2027]
 
 
 def test_resolve_assets_parses_digest_and_timestamp():
@@ -157,3 +162,35 @@ def test_record_snapshots_flags_past_season_republish(session, tmp_path):
     rows = record_snapshots(session, republished, current_season=2027)
     new = next(r for r in rows if r.sha256 == "c" * 64)
     assert new.status == "republished"
+
+
+def test_archive_new_and_near_expiry_versions_only(session, tmp_path):
+    now = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    files = _files(tmp_path / "raw")
+    assert files_to_archive(session, files, now) == files  # nothing recorded yet
+
+    rows = record_snapshots(session, files, current_season=2027)
+    for row in rows:
+        row.archived_at = now
+    session.commit()
+    assert files_to_archive(session, files, now + timedelta(days=1)) == []
+
+    # A new upstream version is archived; an unchanged one is not.
+    changed = _files(tmp_path / "raw", {"player_box_2027.parquet": "d" * 64})
+    assert [f.asset.name for f in files_to_archive(session, changed, now)] == [
+        "player_box_2027.parquet"
+    ]
+
+    # Unchanged files are archived again before their last copy expires.
+    later = now + timedelta(days=ARCHIVE_REFRESH_DAYS + 1)
+    assert files_to_archive(session, files, later) == files
+
+
+def test_archive_files_copies_chosen_files_and_full_manifest(tmp_path):
+    raw = tmp_path / "raw"
+    files = _files(raw)
+    archive = archive_files(files[:1], raw, tmp_path / "archive")
+    copied = sorted(p.relative_to(archive).as_posix() for p in archive.rglob("*.parquet"))
+    assert copied == ["espn_nba_player_boxscores/player_box_2026.parquet"]
+    manifest = json.loads((archive / "manifest.json").read_text())
+    assert len(manifest) == len(files)
