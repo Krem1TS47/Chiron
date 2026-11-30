@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from chiron.config import get_settings
 from chiron.cv.features import extract_cv_features_from_shots
 from chiron.cv.heatmap import generate_heatmap_image
-from chiron.db.models import CVFeature, Player, PlayerGameStat, ShotChartImage, ShotEvent
+from chiron.db.models import CVFeature, Game, Player, PlayerGameStat, ShotChartImage, ShotEvent
 from chiron.db.session import get_session_factory
 from chiron.ingestion.utils import update_pipeline_metadata
 
@@ -24,8 +24,9 @@ logger = logging.getLogger(__name__)
 def _recent_game_ids(session: Session, player_id: int, window: int) -> list[str]:
     stmt = (
         select(PlayerGameStat.game_id)
+        .join(Game, Game.id == PlayerGameStat.game_id)
         .where(PlayerGameStat.player_id == player_id)
-        .order_by(PlayerGameStat.id.desc())
+        .order_by(Game.game_date.desc(), Game.id.desc())
         .limit(window)
     )
     return list(session.scalars(stmt).all())

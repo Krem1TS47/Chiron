@@ -58,7 +58,8 @@ def extract_cv_features_from_shots(
             total_weight += w
     zone_efficiency_score = zone_efficiency / total_weight if total_weight else 0.0
 
-    heat = np.zeros((128, 120), dtype=np.float32)
+    # 128 columns across the court (x) by 120 rows along it (y).
+    heat = np.zeros((120, 128), dtype=np.float32)
     xs = df["x"].dropna().values
     ys = df["y"].dropna().values
     for x, y in zip(xs, ys, strict=False):

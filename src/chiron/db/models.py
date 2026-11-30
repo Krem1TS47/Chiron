@@ -160,6 +160,8 @@ class ModelRun(Base):
     feature_manifest: Mapped[list[str]] = mapped_column(JSON, default=list)
     model_path: Mapped[str | None] = mapped_column(String(512))
     is_active: Mapped[bool] = mapped_column(default=True)
+    # source_snapshots rows the training data was loaded from.
+    source_snapshot_ids: Mapped[list[int] | None] = mapped_column(JSON)
 
 
 class FantasyProjection(Base):
@@ -215,3 +217,108 @@ class SourceSnapshot(Base):
         DateTime(timezone=True), server_default=func.now()
     )
     details: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+
+
+class SdvPlayerBox(Base):
+    """Mirror of sportsdataverse player box scores (official NBA games only)."""
+
+    __tablename__ = "sdv_player_box"
+    __table_args__ = (UniqueConstraint("game_id", "athlete_id", name="uq_sdv_player_box"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    season: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    season_type: Mapped[int] = mapped_column(Integer, nullable=False)
+    game_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    game_date: Mapped[date] = mapped_column(Date, nullable=False)
+    athlete_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    athlete_name: Mapped[str | None] = mapped_column(String(128))
+    team_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    team_abbreviation: Mapped[str | None] = mapped_column(String(8))
+    opponent_team_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    home_away: Mapped[str | None] = mapped_column(String(8))
+    position: Mapped[str | None] = mapped_column(String(8))
+    starter: Mapped[bool | None] = mapped_column(Boolean)
+    did_not_play: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    minutes: Mapped[float | None] = mapped_column(Float)
+    points: Mapped[int | None] = mapped_column(Integer)
+    fg_made: Mapped[int | None] = mapped_column(Integer)
+    fg_attempted: Mapped[int | None] = mapped_column(Integer)
+    fg3_made: Mapped[int | None] = mapped_column(Integer)
+    fg3_attempted: Mapped[int | None] = mapped_column(Integer)
+    ft_made: Mapped[int | None] = mapped_column(Integer)
+    ft_attempted: Mapped[int | None] = mapped_column(Integer)
+    offensive_rebounds: Mapped[int | None] = mapped_column(Integer)
+    defensive_rebounds: Mapped[int | None] = mapped_column(Integer)
+    rebounds: Mapped[int | None] = mapped_column(Integer)
+    assists: Mapped[int | None] = mapped_column(Integer)
+    steals: Mapped[int | None] = mapped_column(Integer)
+    blocks: Mapped[int | None] = mapped_column(Integer)
+    turnovers: Mapped[int | None] = mapped_column(Integer)
+    fouls: Mapped[int | None] = mapped_column(Integer)
+    plus_minus: Mapped[int | None] = mapped_column(Integer)
+    snapshot_id: Mapped[int] = mapped_column(ForeignKey("source_snapshots.id"), nullable=False)
+
+
+class SdvShot(Base):
+    """Mirror of sportsdataverse field-goal attempts (free throws excluded)."""
+
+    __tablename__ = "sdv_shots"
+    __table_args__ = (UniqueConstraint("game_id", "play_id", name="uq_sdv_shot"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    season: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    season_type: Mapped[int] = mapped_column(Integer, nullable=False)
+    game_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    play_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    sequence_number: Mapped[int | None] = mapped_column(Integer)
+    period: Mapped[int | None] = mapped_column(Integer)
+    clock_minutes: Mapped[int | None] = mapped_column(Integer)
+    clock_seconds: Mapped[float | None] = mapped_column(Float)
+    athlete_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    team_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    shot_type: Mapped[str | None] = mapped_column(String(64))
+    made: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    score_value: Mapped[int | None] = mapped_column(Integer)
+    x_raw: Mapped[float] = mapped_column(Float, nullable=False)
+    y_raw: Mapped[float] = mapped_column(Float, nullable=False)
+    snapshot_id: Mapped[int] = mapped_column(ForeignKey("source_snapshots.id"), nullable=False)
+
+
+class SdvSchedule(Base):
+    """Mirror of the sportsdataverse schedule (official NBA games, played or not)."""
+
+    __tablename__ = "sdv_schedule"
+
+    game_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    season: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    season_type: Mapped[int] = mapped_column(Integer, nullable=False)
+    game_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    start_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    home_team_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    home_abbreviation: Mapped[str | None] = mapped_column(String(8))
+    away_team_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    away_abbreviation: Mapped[str | None] = mapped_column(String(8))
+    home_score: Mapped[int | None] = mapped_column(Integer)
+    away_score: Mapped[int | None] = mapped_column(Integer)
+    snapshot_id: Mapped[int] = mapped_column(ForeignKey("source_snapshots.id"), nullable=False)
+
+
+class DataQualityCheck(Base):
+    """One validation or freshness check result from a pipeline run."""
+
+    __tablename__ = "data_quality_checks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    checked_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    season: Mapped[int | None] = mapped_column(Integer)
+    dataset: Mapped[str] = mapped_column(String(64), nullable=False)
+    check_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    severity: Mapped[str] = mapped_column(String(16), nullable=False)
+    passed: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    detail: Mapped[str | None] = mapped_column(String(1024))
+    metrics: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    snapshot_id: Mapped[int | None] = mapped_column(ForeignKey("source_snapshots.id"))

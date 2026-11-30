@@ -1,66 +1,60 @@
 import argparse
 import logging
+import os
 import sys
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+from sqlalchemy import func, select
 
 from chiron.config import get_settings
+from chiron.db.models import PlayerGameStat
 from chiron.db.session import get_session_factory
-from chiron.ingestion.espn_client import fetch_league_settings, parse_scoring_rules
-from chiron.ingestion.nba_client import fetch_active_players, ingest_player
-from chiron.ingestion.nba_http import configure_nba_http
-from chiron.ingestion.utils import update_pipeline_metadata
+from chiron.ingestion.sdv_domain import sync_domain
+from chiron.ingestion.sdv_loader import load_from_raw_dir, report_load
+from chiron.ingestion.sdv_source import fetch_sources, seasons_to_fetch
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
 )
+logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 
-def run_ingestion(player_limit: int | None = None) -> dict:
+def run_ingestion() -> dict:
+    """Download, validate and load the sportsdataverse files, then rebuild Chiron's tables.
+
+    The same steps as ``chiron-fetch-sdv`` followed by ``chiron-load-sdv``, for local runs.
+    """
     settings = get_settings()
-    backend = configure_nba_http()
-    logger.info("NBA HTTP backend=%s season=%s", backend, settings.nba_season)
+    seasons = seasons_to_fetch(settings.nba_season)
+    run_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    raw_dir = Path(settings.raw_data_dir) / run_date
+    run_id = os.environ.get("GITHUB_RUN_ID") or uuid.uuid4().hex
+
+    fetch_sources(seasons, raw_dir, token=settings.github_token or None)
     session = get_session_factory()()
-    total = {"players": 0, "games": 0, "stats": 0, "shots": 0, "errors": 0}
-
-    league_json = fetch_league_settings()
-    scoring_rules = parse_scoring_rules(league_json) if league_json else None
-    if scoring_rules:
-        logger.info("Loaded ESPN scoring rules: %s", scoring_rules.model_dump())
-
-    limit = player_limit or settings.ingest_player_limit
-    players = fetch_active_players(limit=limit)
-    logger.info("Ingesting %d players for season %s", len(players), settings.nba_season)
-
-    for player in players:
-        player_id = player["id"]
-        try:
-            counts = ingest_player(session, player_id, settings.nba_season)
-            total["players"] += 1
-            total["games"] += counts["games"]
-            total["stats"] += counts["stats"]
-            total["shots"] += counts["shots"]
-        except Exception as exc:
-            logger.exception("Failed to ingest player %s: %s", player_id, exc)
-            total["errors"] += 1
-            session.rollback()
-
-    update_pipeline_metadata(
-        session,
-        pipeline_name="ingestion",
-        status="completed",
-        details=total,
-        success=total["errors"] == 0,
-    )
-    session.close()
-    return total
+    try:
+        results = load_from_raw_dir(session, raw_dir, run_id)
+        rejected = report_load(session, results, run_id, raw_dir)
+        synced = sync_domain(session)
+        stats = session.scalar(select(func.count()).select_from(PlayerGameStat))
+    finally:
+        session.close()
+    return {
+        "seasons": seasons,
+        "synced": {season: result for season, result in synced.items()},
+        "stats": stats,
+        "errors": len(rejected),
+    }
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run Chiron NBA/ESPN ingestion")
-    parser.add_argument("--limit", type=int, default=None, help="Max players to ingest")
-    args = parser.parse_args()
-    result = run_ingestion(player_limit=args.limit)
+    parser = argparse.ArgumentParser(description="Run Chiron sportsdataverse ingestion")
+    parser.parse_args()
+    result = run_ingestion()
     logger.info("Ingestion complete: %s", result)
     if result["errors"] > 0:
         sys.exit(1)

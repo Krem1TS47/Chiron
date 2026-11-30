@@ -16,15 +16,15 @@ def main() -> None:
     parser.add_argument("--skip-ingest", action="store_true")
     parser.add_argument("--skip-cv", action="store_true")
     parser.add_argument("--skip-train", action="store_true")
-    parser.add_argument("--limit", type=int, default=None)
     args = parser.parse_args()
 
     if not args.skip_ingest:
         logger.info("=== Ingestion ===")
-        ingest_result = run_ingestion(player_limit=args.limit)
+        ingest_result = run_ingestion()
         logger.info("Ingestion: %s", ingest_result)
         if ingest_result.get("errors", 0) > 0:
-            logger.warning("Ingestion completed with errors")
+            logger.error("Ingestion rejected a season; the last good data is kept")
+            sys.exit(1)
         if ingest_result.get("stats", 0) == 0:
             logger.error("Ingestion produced no game stats; aborting pipeline")
             sys.exit(1)

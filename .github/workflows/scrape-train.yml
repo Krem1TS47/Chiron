@@ -4,11 +4,6 @@ on:
     schedule:
         - cron: "0 8 * * *"
     workflow_dispatch:
-        inputs:
-            player_limit:
-                description: "Max players to ingest"
-                required: false
-                default: "50"
 
 permissions:
     contents: read
@@ -20,7 +15,6 @@ jobs:
         env:
             DATABASE_URL: ${{ secrets.DATABASE_URL }}
             GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-            INGEST_PLAYER_LIMIT: ${{ github.event.inputs.player_limit || '50' }}
         steps:
             - uses: actions/checkout@v4
 
@@ -68,6 +62,9 @@ jobs:
             - name: Fetch and verify sportsdataverse files
               run: docker compose --profile pipeline run --no-deps --rm pipeline chiron-fetch-sdv
 
+            - name: Load and validate sportsdataverse files
+              run: docker compose --profile pipeline run --no-deps --rm pipeline chiron-load-sdv
+
             - name: Archive raw downloads
               uses: actions/upload-artifact@v4
               if: always()
@@ -77,8 +74,8 @@ jobs:
                   retention-days: 90
                   if-no-files-found: ignore
 
-            - name: Run scrape, CV, and train
-              run: docker compose --profile pipeline run --no-deps --rm pipeline
+            - name: Run CV and train
+              run: docker compose --profile pipeline run --no-deps --rm pipeline chiron-pipeline --skip-ingest
 
             - name: Apply Power BI views
               run: docker compose run --no-deps --rm migrate chiron-apply-views

@@ -15,6 +15,7 @@ from sqlalchemy.dialects.postgresql import insert
 from chiron.config import get_feature_config, get_settings
 from chiron.db.models import FantasyProjection, ModelRun
 from chiron.db.session import get_session_factory
+from chiron.ingestion.sdv_loader import loaded_snapshot_ids
 from chiron.ingestion.utils import update_pipeline_metadata
 from chiron.ml.eda.report import generate_eda_report
 from chiron.ml.features.engineering import (
@@ -127,6 +128,7 @@ def run_training() -> dict:
         feature_manifest=selected_features,
         model_path=str(model_path),
         is_active=True,
+        source_snapshot_ids=loaded_snapshot_ids(session),
     ).returning(ModelRun.id)
     model_run_id = session.scalar(run_stmt)
 

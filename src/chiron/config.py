@@ -57,7 +57,6 @@ class Settings(BaseSettings):
     espn_swid: str = ""
     espn_s2: str = ""
     nba_season: str = Field(default_factory=compute_nba_season)
-    ingest_player_limit: int = 50
     model_dir: str = "models"
     min_games_for_features: int = 5
     rolling_windows: str = "5,10,15"
@@ -99,6 +98,11 @@ def sdv_season(nba_season: str) -> int:
     if (int(start) + 1) % 100 != int(end):
         raise ValueError(f"Season years are not consecutive: {nba_season!r}")
     return int(start) + 1
+
+
+def nba_season_label(sdv_year: int) -> str:
+    """Inverse of ``sdv_season``: 2027 -> 2026-27."""
+    return f"{sdv_year - 1}-{str(sdv_year)[-2:]}"
 
 
 @lru_cache

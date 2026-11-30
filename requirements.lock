@@ -109,6 +109,8 @@ prometheus-client==0.26.0
     # via chiron (pyproject.toml)
 psycopg2-binary==2.9.13
     # via chiron (pyproject.toml)
+pyarrow==26.0.1
+    # via chiron (pyproject.toml)
 pycparser==3.12
     # via cffi
 pydantic==2.14.4

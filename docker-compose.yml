@@ -65,7 +65,6 @@ services:
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql://chiron:chiron@postgres:5432/chiron}
       NBA_SEASON: ${NBA_SEASON:-}
-      INGEST_PLAYER_LIMIT: ${INGEST_PLAYER_LIMIT:-50}
       ESPN_LEAGUE_ID: ${ESPN_LEAGUE_ID:-}
       ESPN_SEASON: ${ESPN_SEASON:-}
       ESPN_SWID: ${ESPN_SWID:-}

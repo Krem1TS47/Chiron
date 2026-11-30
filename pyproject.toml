@@ -17,6 +17,7 @@ dependencies = [
     "pydantic>=2.10.0",
     "pydantic-settings>=2.6.0",
     "pandas>=2.2.3",
+    "pyarrow>=18.0.0",
     "numpy>=2.1.0",
     "scikit-learn>=1.5.2",
     "xgboost>=2.1.2",
@@ -49,6 +50,7 @@ chiron-train = "chiron.ml.train.trainer:main"
 chiron-pipeline = "chiron.pipeline:main"
 chiron-apply-views = "chiron.db.views:main"
 chiron-fetch-sdv = "chiron.ingestion.sdv_source:main"
+chiron-load-sdv = "chiron.ingestion.sdv_loader:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

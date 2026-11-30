@@ -52,7 +52,8 @@ def generate_density_heatmap_array(
     shots_df: pd.DataFrame,
     size: tuple[int, int] = (128, 120),
 ) -> np.ndarray:
-    heat = np.zeros(size, dtype=np.float32)
+    """Shot density as a (rows, cols) = (size[1], size[0]) array: x across, y along the court."""
+    heat = np.zeros((size[1], size[0]), dtype=np.float32)
     if shots_df.empty:
         return heat
 

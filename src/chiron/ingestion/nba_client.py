@@ -11,29 +11,14 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from chiron.db.models import Game, Player, PlayerGameStat, ShotEvent
+from chiron.ingestion.fantasy import compute_fantasy_points
 from chiron.ingestion.nba_http import with_retry
-from chiron.ingestion.schemas import FantasyScoringRules, PlayerGameStatSchema, ShotEventSchema
+from chiron.ingestion.schemas import PlayerGameStatSchema, ShotEventSchema
 from chiron.ingestion.utils import rate_limit
 
 NBA_API_TIMEOUT = 60
 
 logger = logging.getLogger(__name__)
-
-
-def compute_fantasy_points(
-    stat: PlayerGameStatSchema,
-    rules: FantasyScoringRules | None = None,
-) -> float:
-    rules = rules or FantasyScoringRules()
-    return (
-        (stat.points or 0) * rules.points
-        + (stat.rebounds or 0) * rules.rebounds
-        + (stat.assists or 0) * rules.assists
-        + (stat.steals or 0) * rules.steals
-        + (stat.blocks or 0) * rules.blocks
-        + (stat.turnovers or 0) * rules.turnovers
-        + (stat.fg3_made or 0) * rules.fg3_made
-    )
 
 
 def _safe_float(value) -> float | None:
