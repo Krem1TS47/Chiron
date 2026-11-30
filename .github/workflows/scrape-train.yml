@@ -10,12 +10,16 @@ on:
                 required: false
                 default: "50"
 
+permissions:
+    contents: read
+
 jobs:
     pipeline:
         runs-on: ubuntu-latest
         timeout-minutes: 90
         env:
             DATABASE_URL: ${{ secrets.DATABASE_URL }}
+            GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
             INGEST_PLAYER_LIMIT: ${{ github.event.inputs.player_limit || '50' }}
         steps:
             - uses: actions/checkout@v4
@@ -60,6 +64,18 @@ jobs:
 
             - name: Run migrations
               run: docker compose run --no-deps --rm migrate
+
+            - name: Fetch and verify sportsdataverse files
+              run: docker compose --profile pipeline run --no-deps --rm pipeline chiron-fetch-sdv
+
+            - name: Archive raw downloads
+              uses: actions/upload-artifact@v4
+              if: always()
+              with:
+                  name: raw-sdv-${{ github.run_id }}
+                  path: data/raw/
+                  retention-days: 90
+                  if-no-files-found: ignore
 
             - name: Run scrape, CV, and train
               run: docker compose --profile pipeline run --no-deps --rm pipeline

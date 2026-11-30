@@ -64,6 +64,8 @@ class Settings(BaseSettings):
     api_host: str = "0.0.0.0"
     api_port: int = 8000
     artifacts_dir: str = "artifacts"
+    raw_data_dir: str = "data/raw"
+    github_token: str = ""
 
     @field_validator("nba_season", mode="before")
     @classmethod

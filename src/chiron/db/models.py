@@ -3,6 +3,8 @@ from typing import Any
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
+    Boolean,
     Date,
     DateTime,
     Float,
@@ -189,3 +191,27 @@ class PipelineMetadata(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class SourceSnapshot(Base):
+    """One version of an upstream data file, identified by its sha256."""
+
+    __tablename__ = "source_snapshots"
+    __table_args__ = (UniqueConstraint("asset_name", "sha256", name="uq_source_snapshot"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    release_tag: Mapped[str] = mapped_column(String(64), nullable=False)
+    asset_name: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    season: Mapped[int] = mapped_column(Integer, nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    upstream_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    digest_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="downloaded")
+    first_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    last_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    details: Mapped[dict[str, Any] | None] = mapped_column(JSON)

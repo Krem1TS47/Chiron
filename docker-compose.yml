@@ -70,9 +70,11 @@ services:
       ESPN_SEASON: ${ESPN_SEASON:-}
       ESPN_SWID: ${ESPN_SWID:-}
       ESPN_S2: ${ESPN_S2:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
     volumes:
       - ./models:/app/models
       - ./artifacts:/app/artifacts
+      - ./data:/app/data
     depends_on:
       migrate:
         condition: service_completed_successfully

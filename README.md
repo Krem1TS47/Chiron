@@ -112,7 +112,12 @@ CV features from shot charts:
 ## GitHub Actions
 
 - **CI** (`.github/workflows/ci.yml`) — lint + test on PR
-- **Scrape & Train** (`.github/workflows/scrape-train.yml`) — daily cron at 08:00 UTC
+- **Scrape & Train** (`.github/workflows/scrape-train.yml`) — daily cron at 08:00 UTC. Downloads
+  [sportsdataverse](https://github.com/sportsdataverse/sportsdataverse-data) NBA files
+  (`chiron-fetch-sdv`), verifies each against its published sha256, records every file version in
+  `source_snapshots`, and archives the raw files as a `raw-sdv-<run id>` artifact for 90 days
+- **Data Source Spike** (`.github/workflows/spike.yml`) — checks the runner can download and
+  verify the sportsdataverse files
 
 Required secrets for cloud pipeline:
 

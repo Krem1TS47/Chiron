@@ -1,11 +1,15 @@
-name: NBA Data Source Spike
+name: Data Source Spike
 
 on:
     workflow_dispatch:
     push:
         paths:
-            - scripts/spike_nba_fetch.py
+            - scripts/spike_sdv_fetch.py
+            - src/chiron/ingestion/sdv_source.py
             - .github/workflows/spike.yml
+
+permissions:
+    contents: read
 
 jobs:
     spike:
@@ -18,10 +22,11 @@ jobs:
               with:
                   python-version: "3.11"
 
-            - name: Install minimal dependencies
-              run: pip install nba_api curl_cffi pydantic pydantic-settings pyyaml
+            - name: Install minimal pinned dependencies
+              run: pip install -c requirements.lock httpx sqlalchemy pydantic pydantic-settings pyyaml
 
-            - name: Probe NBA endpoints from the runner
+            - name: Download and verify sportsdataverse files from the runner
               env:
                   PYTHONPATH: src
-              run: python scripts/spike_nba_fetch.py
+                  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+              run: python scripts/spike_sdv_fetch.py
