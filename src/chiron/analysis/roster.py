@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from chiron.analysis.recommend import (
+    CALIBER,
     LIMIT,
     MAX_LIMIT,
     Recommendation,
@@ -80,6 +81,7 @@ class RosterSummary:
     strong_count: int | None = None
     recommendation_source: str = ALL
     searched_players: int = 0
+    caliber: float | None = CALIBER
     recommendations: list[Recommendation] = field(default_factory=list)
 
     def by_label(self, label: str) -> list[str]:
@@ -103,6 +105,7 @@ class RosterSummary:
             "counted_categories": len(CATEGORIES) - len(self.punts),
             "recommendation_source": self.recommendation_source,
             "searched_players": self.searched_players,
+            "caliber": self.caliber,
             "recommendations": [r.to_dict() for r in self.recommendations],
         }
 
@@ -211,9 +214,10 @@ def _assumptions(settings: LeagueSettings, run: ProjectionRun) -> list[str]:
         "of winning it against a typical opponent; weekly swings and how categories move "
         "together are not modelled.",
         f"Searching all players skips anyone without a game in the {RECENT_DAYS} days before "
-        f"{run.as_of_date.isoformat()}, and assumes every player searched is available; limit "
-        "the search to your candidates to use only your waiver wire. Any roster player can be "
-        "dropped.",
+        f"{run.as_of_date.isoformat()}. Players who aren't your candidates are treated as on "
+        "another team, so they are only matched with a roster player of equal caliber: overall "
+        "values (sum of the eight category z-scores) within the caliber range. Your candidates "
+        "are treated as free agents and can replace anyone. Any roster player can be dropped.",
     ]
 
 
@@ -292,6 +296,7 @@ def summarize_roster(
     punts: list[str] | None = None,
     limit: int = LIMIT,
     source: str = ALL,
+    caliber: float | None = CALIBER,
 ) -> RosterSummary:
     """``source`` is where recommended adds come from: ALL players or only the CANDIDATES."""
     settings = settings or LeagueSettings()
@@ -335,7 +340,14 @@ def summarize_roster(
         strong_count=strong_count(shares, punted) if categories else None,
         recommendation_source=source,
         searched_players=len(search) if len(roster) else 0,
+        caliber=caliber,
         recommendations=recommend_swaps(
-            roster, search, z, punted, limit, candidates={int(i) for i in candidates.index}
+            roster,
+            search,
+            z,
+            punted,
+            limit,
+            candidates={int(i) for i in candidates.index},
+            caliber=caliber,
         ),
     )

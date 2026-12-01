@@ -11,7 +11,11 @@ recommended if it adds a strong category, or keeps the same number and raises
 expected wins by at least MIN_GAIN, so a swap never costs a strong category.
 
 Every player in the search is tried against every roster player, and each is
-paired with the drop that leaves the best result.
+paired with the drop that leaves the best result. Players other than the user's
+candidates are probably on another team, so they can only be swapped for a roster
+player of equal caliber: overall values (sum of category z-scores) within
+``caliber`` of each other. Nobody trades a star for a bench player. Candidates are
+the user's free agents and can replace anyone.
 """
 
 import math
@@ -35,6 +39,9 @@ MIN_GAIN = 0.01
 MENTION = 0.01
 LIMIT = 5
 MAX_LIMIT = 20
+# Largest gap in overall value between the player added and the one given up, for
+# players who aren't candidates. In the middle of the pool, 1.0 is about 20 places.
+CALIBER = 1.0
 
 
 @dataclass
@@ -59,6 +66,9 @@ class CategoryChange:
 class Recommendation:
     add: dict
     drop: dict
+    add_value: float
+    drop_value: float
+    free_agent: bool  # a candidate: no caliber match needed
     strong_before: int
     strong_after: int
     expected_wins_before: float
@@ -150,10 +160,15 @@ def explain(rec: Recommendation) -> None:
         )
     else:
         strong = f"strong categories stay at {rec.strong_before} of {n}"
+    move = f"Add {add}, drop {drop}" if rec.free_agent else f"Trade {drop} for {add}"
     text = (
-        f"Add {add}, drop {drop}: {strong}; expected category wins go from "
+        f"{move}: {strong}; expected category wins go from "
         f"{rec.expected_wins_before:.2f} to {rec.expected_wins_after:.2f} ({rec.gain:+.2f})."
     )
+    if rec.free_agent:
+        text += f" {add} is one of your candidates, so no equal-value trade is needed."
+    else:
+        text += f" Equal caliber: overall value {rec.add_value:+.1f} for {rec.drop_value:+.1f}."
     if rec.gains:
         text += " Gains: " + "; ".join(rec.gains) + "."
     if rec.costs:
@@ -198,13 +213,17 @@ def recommend_swaps(
     punts: frozenset[str] = frozenset(),
     limit: int = LIMIT,
     candidates: set[int] | None = None,
+    caliber: float | None = CALIBER,
 ) -> list[Recommendation]:
     """The best drop for each player in ``pool``, ranked by strong categories, then wins.
 
-    ``z`` holds z-scores for every roster player and every player in ``pool``.
-    ``candidates`` marks the players the user entered. Returns at most ``limit``
-    swaps, only ones that improve the roster; an empty list means none does.
+    ``z`` holds z-scores (and ``total``, overall value) for every roster player and
+    every player in ``pool``. ``candidates`` are the user's free agents; anyone else
+    can only replace a roster player whose overall value is within ``caliber``
+    (None for no limit). Returns at most ``limit`` swaps, only ones that improve
+    the roster; an empty list means none does.
     """
+    candidates = candidates or set()
     pool = pool.drop(index=roster.index, errors="ignore")
     if roster.empty or pool.empty:
         return []
@@ -222,11 +241,21 @@ def recommend_swaps(
     strong = ((shares >= STRONG_PERCENTILE) & counted).sum(axis=2)
     wins = (shares * counted).sum(axis=2)
     key = strong * (len(cats) + 1) + wins  # strong count first, then expected wins
+
+    value_roster = z.loc[roster.index, "total"].to_numpy()
+    value_pool = z.loc[pool.index, "total"].to_numpy()
+    allowed = np.ones(key.shape, dtype=bool)
+    if caliber is not None:
+        free = pool.index.isin(list(candidates))
+        allowed = free[:, None] | (np.abs(value_pool[:, None] - value_roster[None, :]) <= caliber)
+    key = np.where(allowed, key, -np.inf)
+
     best_drop = key.argmax(axis=1)
     rows = np.arange(len(pool))
     best_strong, best_wins = strong[rows, best_drop], wins[rows, best_drop]
-    improves = (best_strong > strong_before) | (
-        (best_strong == strong_before) & (best_wins - wins_before >= MIN_GAIN)
+    improves = allowed[rows, best_drop] & (
+        (best_strong > strong_before)
+        | ((best_strong == strong_before) & (best_wins - wins_before >= MIN_GAIN))
     )
     order = [i for i in np.argsort(-key[rows, best_drop], kind="stable") if improves[i]]
 
@@ -236,8 +265,11 @@ def recommend_swaps(
         after = dict(zip(cats, shares[i, best_drop[i]], strict=True))
         swapped = pd.concat([roster.drop(index=drop), pool.loc[[add]]])
         rec = Recommendation(
-            add=_player(pool.loc[add], candidates or set()),
-            drop=_player(roster.loc[drop], candidates or set()),
+            add=_player(pool.loc[add], candidates),
+            drop=_player(roster.loc[drop], candidates),
+            add_value=round(float(value_pool[i]), 2),
+            drop_value=round(float(value_roster[best_drop[i]]), 2),
+            free_agent=int(add) in candidates,
             strong_before=strong_before,
             strong_after=int(best_strong[i]),
             expected_wins_before=round(wins_before, 3),

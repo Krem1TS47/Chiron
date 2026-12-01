@@ -346,7 +346,9 @@ def test_api_recommendation_count_and_source():
     mine = client.post("/api/v1/analysis/roster", json={**base, "source": "candidates"}).json()
     assert mine["searched_players"] == 2
     assert {r["add"]["player_id"] for r in mine["recommendations"]} <= set(ids[:2])
-    for bad in ({"limit": 0}, {"limit": 21}, {"source": "league"}):
+    loose = client.post("/api/v1/analysis/roster", json={**base, "caliber": None}).json()
+    assert loose["caliber"] is None and everyone["caliber"] == 1.0
+    for bad in ({"limit": 0}, {"limit": 21}, {"source": "league"}, {"caliber": 0}):
         assert client.post("/api/v1/analysis/roster", json={**base, **bad}).status_code == 422
 
 
@@ -360,7 +362,69 @@ def test_roster_page_is_ordered_and_keeps_the_plan():
     assert positions == sorted(positions)
     assert page.count("Make this move") == 3
     assert '<option value="3" selected>' in page
+    assert '<option value="1" selected>Equal (±1)' in page
+    tight = client.get("/roster", params={**params, "caliber": "0.5"}).text
+    assert '<option value="0.5" selected>' in tight and "within ±0.5" in tight
     assert "Only my candidates" not in page  # no candidates entered, so no toggle
 
     removed = client.get("/roster", params={**params, "remove": ids[-1]}, follow_redirects=False)
     assert "recs=3" in removed.headers["location"]
+
+
+def test_category_summaries_can_be_sorted():
+    ids = _seed_projections()
+    params = {"roster": ",".join(map(str, ids[-10:])), "teams": 4, "roster_size": 10}
+    body = client.post(
+        "/api/v1/analysis/roster", json={"roster": ids[-10:], "teams": 4, "roster_size": 10}
+    ).json()
+    share = {c["category"]: c["percentile"] for c in body["categories"]}
+    label = {c["category"]: c["label"] for c in body["categories"]}
+
+    def order(sort):
+        page = client.get("/roster", params={**params, "sort": sort} if sort else params).text
+        cats = page.split('<ul class="categories">')[1].split("</ul>")[0]
+        return [c for c in sorted(share, key=lambda c: cats.index(f"<strong>{c}</strong>"))]
+
+    assert order("") == order("nonsense") == list(share)  # standard order
+    assert [share[c] for c in order("best")] == sorted(share.values(), reverse=True)
+    assert [share[c] for c in order("worst")] == sorted(share.values())
+    ranks = {"strong": 0, "neutral": 1, "punt": 2}
+    grouped = [ranks[label[c]] for c in order("label")]
+    assert grouped == sorted(grouped)
+
+    # The sort is kept when the roster changes.
+    moved = client.get(
+        "/roster", params={**params, "sort": "worst", "remove": ids[-1]}, follow_redirects=False
+    )
+    assert "sort=worst" in moved.headers["location"]
+
+
+def test_players_can_be_reordered():
+    ids = _seed_projections()
+    roster = [ids[0], ids[1], ids[2]]
+    params = {"roster": ",".join(map(str, roster)), "candidates": f"{ids[5]},{ids[6]}"}
+
+    def moved(move):
+        r = client.get("/roster", params={**params, "move": move}, follow_redirects=False)
+        location = r.headers["location"]
+        lists = {k: v for k, v in (p.split("=", 1) for p in location.split("?")[1].split("&"))}
+        return unquote(lists["roster"]), unquote(lists["candidates"])
+
+    assert moved(f"{ids[2]}:up") == (f"{ids[0]},{ids[2]},{ids[1]}", f"{ids[5]},{ids[6]}")
+    assert moved(f"{ids[0]}:down")[0] == f"{ids[1]},{ids[0]},{ids[2]}"
+    assert moved(f"{ids[0]}:up")[0] == f"{ids[0]},{ids[1]},{ids[2]}"  # already first
+    assert moved(f"{ids[6]}:up")[1] == f"{ids[6]},{ids[5]}"
+
+    # The page shows players in URL order, with drag handles and the script.
+    page = client.get("/roster", params={**params, "roster": f"{ids[2]},{ids[0]}"}).text
+    assert page.index(f'data-id="{ids[2]}"') < page.index(f'data-id="{ids[0]}"')
+    assert 'data-list="roster"' in page and "/static/reorder.js" in page
+    assert client.get("/static/reorder.js").status_code == 200
+
+
+def test_manual_page():
+    page = client.get("/manual")
+    assert page.status_code == 200
+    for text in ("Green and red cells", "The Value column", "Roster-specific", "General"):
+        assert text in page.text
+    assert 'href="/manual"' in client.get("/").text  # linked from the nav

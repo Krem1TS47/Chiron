@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from chiron.analysis.recommend import LIMIT, MAX_LIMIT
+from chiron.analysis.recommend import CALIBER, LIMIT, MAX_LIMIT
 from chiron.analysis.roster import MAX_PLAYERS, NoProjections, load_projections, summarize_roster
 from chiron.analysis.valuation import LeagueSettings
 from chiron.categories import CATEGORIES, PERCENTAGES, PROJECTED_STATS
@@ -122,6 +122,13 @@ class RosterRequest(BaseModel):
     source: Literal["all", "candidates"] = Field(
         default="all", description="Recommend from all recent players, or only the candidates"
     )
+    caliber: float | None = Field(
+        default=CALIBER,
+        gt=0,
+        le=20,
+        description="Largest gap in overall value between a non-candidate added and the player "
+        "given up; null for no limit",
+    )
 
 
 @router.post("/analysis/roster")
@@ -141,5 +148,6 @@ def analyze_roster(body: RosterRequest, db: Session = Depends(get_db)):
         punts=list(body.punts),
         limit=body.limit,
         source=body.source,
+        caliber=body.caliber,
     )
     return summary.to_dict()

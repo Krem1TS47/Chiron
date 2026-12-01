@@ -116,7 +116,8 @@ visitors can't see, edit or delete them, and clearing cookies loses them. Up to 
   hurt most. The page and API list the assumptions behind them (per game played, no injuries or
   schedule, the pool definition).
 - **Page order:** (1) enter the roster and, optionally, candidates; (2) see the current strong,
-  neutral and punt categories; (3) choose which categories to punt, how many players to
+  neutral and punt categories, sorted in the standard order, best first, worst first, or grouped
+  strong, neutral, punt; (3) choose which categories to punt, how many players to
   recommend (1–20, default 5) and, if you entered candidates, whether to search only them;
   (4) get the recommended players.
 - **Add and drop recommendations** (`analysis/recommend.py`): the goal is as many strong
@@ -130,8 +131,14 @@ visitors can't see, edit or delete them, and clearing cookies loses them. Up to 
   category (per-game totals or percentages, and share of rosters beaten), and tradeoffs such as
   a category changing label. **Make this move** applies the swap to the roster in the URL.
 - **Who is searched:** by default every projected player not on your roster who played in the 14
-  days before the projection date, plus your candidates. Players already rostered in your league
-  aren't known, so limit the search to your candidates to stick to your actual waiver wire.
+  days before the projection date, plus your candidates. You can limit the search to your
+  candidates to stick to your actual waiver wire.
+- **Equal caliber:** players who aren't your candidates are probably on another team, so they are
+  recommended as trades, only for a roster player of similar overall value (sum of the eight
+  category z-scores). The default range is ±1.0, about 20 places in the middle of the pool;
+  the page offers ±0.5, ±1 and ±2, and the API takes any `caliber` (or `null` for no limit).
+  Nobody trades Wembanyama (+12.6) for Collin Sexton (−6.5). Your candidates are free agents, so
+  they can replace anyone.
 - **Punts**: categories you punt on purpose are left out of the strong count and expected wins,
   so a recommendation never trades for them; changes to them are still listed as tradeoffs.
   Punting all eight is ignored.
@@ -176,10 +183,11 @@ Builds run `pip check`, so a stale lock fails the build.
 | GET | `/api/v1/pipeline/status` | Last run of each pipeline |
 | GET | `/api/v1/projections` | Current per-game projections (`?player_id=`, `?include_inputs=true`) |
 | GET | `/api/v1/projections/run` | Current run: method per stat and backtest results |
+| GET | `/manual` | Manual: what the player table colors and the ± numbers mean, and which are general or roster-specific |
 | GET | `/roster` | Roster page: enter a roster, candidates and punts; see the category summary and add and drop recommendations |
 | POST | `/roster/save` | Save the roster on the page, or update the saved roster it came from (form) |
 | POST | `/roster/saved/{id}/delete` | Delete one of your saved rosters (form) |
-| POST | `/api/v1/analysis/roster` | Category summary and recommendations for `{"roster": [ids], "candidates": [ids], "teams", "roster_size", "punts": ["FT%", ...], "limit": 5, "source": "all" \| "candidates"}` |
+| POST | `/api/v1/analysis/roster` | Category summary and recommendations for `{"roster": [ids], "candidates": [ids], "teams", "roster_size", "punts": ["FT%", ...], "limit": 5, "source": "all" \| "candidates", "caliber": 1.0}` |
 
 ## Deployment
 

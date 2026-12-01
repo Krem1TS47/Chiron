@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% block title %}Manual · Chiron{% endblock %}
+{% block content %}
+<section class="hero">
+    <h1>Manual</h1>
+    <p>What the colors and the + and − numbers on the <a href="/roster">Roster page</a> mean.</p>
+</section>
+
+<section class="manual">
+    <h2>General or roster-specific?</h2>
+    <p>A <strong>general</strong> number belongs to the player alone: it is the same on every
+        roster and for every user. It changes only with the league size (teams × roster size),
+        which sets the pool of players it is measured against. A <strong>roster-specific</strong>
+        number depends on the players on your roster, and on your punts.</p>
+
+    <h2>Green and red cells in the player table</h2>
+    <p>Each cell compares the player with the average rostered player in that category. Green
+        means at least half a standard deviation better than average (a z-score of +0.5 or
+        more); red means at least half a standard deviation worse (−0.5 or less). Anything in
+        between has no color. Hover over a cell to see its exact z-score.</p>
+    <p>The average is taken over the top <em>teams × roster size</em> players in your league
+        settings (156 for 12 teams of 13). For FG% and FT%, the comparison is by impact rather than
+        the raw percentage, so shot volume counts: a 60% shooter on 2 attempts helps a team less
+        than a 52% shooter on 18.</p>
+    <p><span class="tag general">General</span> The colors are the same whoever's roster the
+        player is on.</p>
+
+    <h2>The Value column (±)</h2>
+    <p>A player's value is the sum of their eight category z-scores. A positive value is better
+        than the average rostered player overall; for example, +3.0 is three standard deviations
+        better, spread across the categories. A negative value is below average. All eight
+        categories always count, even ones you punt.</p>
+    <p><span class="tag general">General</span> It is the same on every roster, and it is the
+        number Chiron uses to rank players overall.</p>
+
+    <h2>Other ± numbers</h2>
+    <table class="manual-table">
+        <thead>
+            <tr><th>Where</th><th>What it is</th><th>How it is calculated</th><th>Type</th></tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td>Hovering over a player table cell, e.g. <code>z 0.53</code></td>
+                <td>The player's z-score in that category</td>
+                <td>(player's number − pool average) ÷ pool standard deviation</td>
+                <td><span class="tag general">General</span></td>
+            </tr>
+            <tr>
+                <td>Current categories, e.g. <code>score +0.85</code></td>
+                <td>Your roster's score in that category</td>
+                <td>The sum of your players' z-scores in the category ÷ √(number of players). It
+                    sets the share of same-size rosters you beat: +0.67 or more is strong (beats
+                    75%), −0.67 or less is punt.</td>
+                <td><span class="tag roster">Roster-specific</span></td>
+            </tr>
+            <tr>
+                <td>Recommendations, e.g. <code>value −0.6 / −1.1</code></td>
+                <td>The overall value of the player you get, then of the player you give up</td>
+                <td>The same as the Value column</td>
+                <td><span class="tag general">General</span></td>
+            </tr>
+            <tr>
+                <td>Trade value range, e.g. <code>Equal (±1)</code></td>
+                <td>How far apart two players' values can be for a trade to be recommended</td>
+                <td>|value of player you get − value of player you give up| must be at most this.
+                    It does not apply to your candidates, who are free agents.</td>
+                <td><span class="tag general">General</span></td>
+            </tr>
+            <tr>
+                <td>Recommendations, e.g. <code>+2 strong: STL, 3PM</code></td>
+                <td>How many more of the categories you count would be strong after the
+                    move</td>
+                <td>Strong categories after the move − before, leaving out the categories you
+                    punt</td>
+                <td><span class="tag roster">Roster-specific</span></td>
+            </tr>
+            <tr>
+                <td>Recommendations, e.g. <code>+0.48 expected wins</code></td>
+                <td>The change in how many categories you would expect to win against a typical
+                    opponent</td>
+                <td>Expected category wins add up, over the categories you count, the share of
+                    same-size rosters you beat in each one (for example, 0.58 for beating 58%).
+                    This is that total after the move − before.</td>
+                <td><span class="tag roster">Roster-specific</span></td>
+            </tr>
+        </tbody>
+    </table>
+    <p>So the value numbers say whether a trade is fair, and they are the same for everyone. The
+        strong and expected-wins numbers say whether it helps <em>your</em> roster.</p>
+</section>
+{% endblock %}

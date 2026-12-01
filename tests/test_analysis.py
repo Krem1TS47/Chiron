@@ -170,7 +170,7 @@ def test_a_clearly_better_candidate_is_recommended_for_the_best_drop():
 def test_recommendations_aim_for_more_strong_categories():
     df = make_projections()
     roster_ids, _ = _weakest(df)
-    summary = summarize_roster(df, RUN, roster_ids, settings=SMALL, limit=8)
+    summary = summarize_roster(df, RUN, roster_ids, settings=SMALL, limit=8, caliber=None)
     recs = summary.recommendations
     assert len(recs) == 8 and summary.recommendation_source == ALL
     assert summary.searched_players == len(df) - len(roster_ids)
@@ -271,3 +271,27 @@ def test_recommendation_serializes_with_gain():
     assert {c["category"] for c in rec["changes"]} == set(CATEGORIES)
     assert all("change" in c for c in rec["changes"])
     assert data["strong_count"] == rec["strong_before"]
+
+
+def test_trades_are_between_players_of_equal_caliber():
+    df = make_projections()
+    roster_ids, z = _weakest(df)
+    star = int(z["total"].idxmax())
+    kwargs = {"settings": SMALL, "limit": 20, "caliber": 1.0}
+
+    recs = summarize_roster(df, RUN, roster_ids, **kwargs).recommendations
+    assert recs and star not in {r.add["player_id"] for r in recs}
+    for r in recs:
+        assert not r.free_agent
+        assert abs(r.add_value - r.drop_value) <= 1.0 + 1e-6
+        assert abs(z.at[r.add["player_id"], "total"] - z.at[r.drop["player_id"], "total"]) <= 1.0
+        assert "Equal caliber: overall value" in r.explanation
+
+    # The same star entered as a candidate is a free agent: no caliber match needed.
+    entered = summarize_roster(df, RUN, roster_ids, [star], **kwargs).recommendations
+    (rec,) = [r for r in entered if r.add["player_id"] == star]
+    assert rec.free_agent and abs(rec.add_value - rec.drop_value) > 1.0
+    assert "one of your candidates" in rec.explanation
+
+    unlimited = summarize_roster(df, RUN, roster_ids, settings=SMALL, limit=20, caliber=None)
+    assert star in {r.add["player_id"] for r in unlimited.recommendations}

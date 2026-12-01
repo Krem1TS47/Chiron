@@ -33,12 +33,15 @@
 {% for c in punts %}<input type="hidden" name="punt" value="{{ c }}">{% endfor %}
 <input type="hidden" name="recs" value="{{ recs }}">
 <input type="hidden" name="source" value="{{ source }}">
+{% if sort != "standard" %}<input type="hidden" name="sort" value="{{ sort }}">{% endif %}
+<input type="hidden" name="caliber" value="{{ caliber }}">
 {% endmacro %}
 
-{% macro player_table(players) %}
-<table>
+{% macro player_table(players, list_name) %}
+<table class="players" data-list="{{ list_name }}">
     <thead>
         <tr>
+            <th><span class="visually-hidden">Order</span></th>
             <th>Player</th>
             {% for c in categories %}<th class="num">{{ c }}</th>{% endfor %}
             <th class="num">Value</th>
@@ -47,7 +50,12 @@
     </thead>
     <tbody>
         {% for p in players %}
-        <tr>
+        <tr draggable="true" data-id="{{ p.player_id }}">
+            <td class="order">
+                <span class="handle" title="Drag to reorder" aria-hidden="true">⠿</span>
+                {% if not loop.first %}<a href="{{ move_url(p.player_id, 'up') }}" title="Move up" aria-label="Move {{ p.full_name }} up">↑</a>{% endif %}
+                {% if not loop.last %}<a href="{{ move_url(p.player_id, 'down') }}" title="Move down" aria-label="Move {{ p.full_name }} down">↓</a>{% endif %}
+            </td>
             <td>{{ p.full_name }} <span class="muted">{{ p.team_abbrev or "" }} {{ p.position or "" }}</span></td>
             {% for c in categories %}
             {% set v = p.by_category[c] %}
@@ -110,9 +118,10 @@
 {% endif %}
 
 {% if summary.players %}
-{{ player_table(summary.players) }}
-<p class="muted">Per-game projections. Value is the sum of category z-scores against the rostered
-    pool; green and red cells are half a standard deviation or more above or below it.</p>
+{{ player_table(summary.players, 'roster') }}
+<p class="muted">Drag rows, or use the arrows, to put your players in any order. Per-game projections. Value is the sum of category z-scores against the rostered
+    pool; green and red cells are half a standard deviation or more above or below it.
+    <a href="/manual">What do these mean?</a></p>
 {% else %}
 <p class="empty">No players yet. Add your roster above.</p>
 {% endif %}
@@ -124,6 +133,13 @@
     <span class="chip neutral">Neutral: {{ summary.neutral|join(", ") or "none" }}</span>
     <span class="chip punt">Punt: {{ summary.punt|join(", ") or "none" }}</span>
 </div>
+<nav class="sort" aria-label="Sort categories">
+    <span class="muted">Sort:</span>
+    {% for key, name in sorts.items() %}
+    {% if key == sort %}<strong aria-current="true">{{ name }}</strong>
+    {% else %}<a href="{{ sort_url(key) }}">{{ name }}</a>{% endif %}
+    {% endfor %}
+</nav>
 <ul class="categories">
     {% for c in summary.categories %}
     <li class="{{ c.label }}">
@@ -136,6 +152,7 @@
 <h2>3. Choose your punts</h2>
 <form method="get" action="/roster" class="plan">
     {{ roster_fields() }}{{ league_fields() }}
+    {% if sort != "standard" %}<input type="hidden" name="sort" value="{{ sort }}">{% endif %}
     <fieldset>
         <legend>Categories to punt; recommendations ignore them</legend>
         {% for c in categories %}
@@ -151,6 +168,13 @@
             <select name="recs">
                 {% for n in range(1, max_recs + 1) %}
                 <option value="{{ n }}" {{ "selected" if n == recs }}>{{ n }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <label>Trade value range
+            <select name="caliber">
+                {% for key, name in calibers.items() %}
+                <option value="{{ key }}" {{ "selected" if key == caliber }}>{{ name }}</option>
                 {% endfor %}
             </select>
         </label>
@@ -170,17 +194,20 @@
     categories strong, {{ "%.2f"|format(summary.expected_wins) }} expected category
     wins{% if summary.punts %}, punting {{ summary.punts|join(", ") }}{% endif %}.
     Searched {{ summary.searched_players }}
-    {{ "of your candidates" if summary.recommendation_source == "candidates" else "recently active players not on your roster" }},
-    each with the drop that helps most.</p>
+    {{ "of your candidates" if summary.recommendation_source == "candidates" else "recently active players not on your roster" }}.
+    Players who aren't your candidates are only matched with a roster player of equal
+    caliber, overall value within ±{{ "%g"|format(summary.caliber) }}; your candidates are free
+    agents and can replace anyone.</p>
 {% if summary.recommendations %}
 <ol class="recommendations">
     {% for r in summary.recommendations %}
     <li>
         <div class="rec-head">
-            <strong>Add {{ r.add.full_name }}</strong>
+            <strong>{{ "Add" if r.free_agent else "Get" }} {{ r.add.full_name }}</strong>
             <span class="muted">{{ r.add.team or "" }} {{ r.add.position or "" }}</span>
             {% if r.add.is_candidate %}<span class="badge">your candidate</span>{% endif %}
-            <span>drop {{ r.drop.full_name }}</span>
+            <span>{{ "drop" if r.free_agent else "for" }} {{ r.drop.full_name }}</span>
+            <span class="muted">value {{ "%+.1f"|format(r.add_value) }} / {{ "%+.1f"|format(r.drop_value) }}</span>
             {% if r.strong_after > r.strong_before %}
             <span class="badge strong">+{{ r.strong_after - r.strong_before }} strong: {{ r.becomes_strong|join(", ") }}</span>
             {% endif %}
@@ -203,7 +230,7 @@
 
 {% if summary.candidates %}
 <h2>Your candidates</h2>
-{{ player_table(summary.candidates) }}
+{{ player_table(summary.candidates, 'candidates') }}
 {% endif %}
 
 {% if summary.unknown_ids %}
@@ -216,5 +243,6 @@
     {% for a in summary.assumptions %}<li>{{ a }}</li>{% endfor %}
 </ul>
 {% endif %}
+<script src="/static/reorder.js" defer></script>
 {% endif %}
 {% endblock %}

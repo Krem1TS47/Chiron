@@ -10,7 +10,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from chiron.analysis.recommend import LIMIT, MAX_LIMIT
+from chiron.analysis.recommend import CALIBER, LIMIT, MAX_LIMIT
 from chiron.analysis.roster import (
     ALL,
     CANDIDATES,
@@ -102,6 +102,12 @@ def home(request: Request, notice: str = "", db: Session = Depends(get_db)):
     )
 
 
+@router.get("/manual", response_class=HTMLResponse)
+def manual(request: Request):
+    """What the colors and the + and − numbers on the roster page mean."""
+    return templates.TemplateResponse(request, "manual.html", {})
+
+
 def _ids(value: str | None) -> list[int]:
     ids = []
     for part in (value or "").split(","):
@@ -129,12 +135,58 @@ def _roster_url(
     return "/roster?" + urlencode([(k, v) for k, v in params if v != ""])
 
 
-def _view(recs: int, source: str, candidates: list[int]) -> tuple[int, str, dict[str, str]]:
-    """How many recommendations and where from, cleaned, plus the URL params to keep them."""
+# Orders for the category summaries; the first is the default.
+SORTS = {
+    "standard": "Standard",
+    "best": "Best first",
+    "worst": "Worst first",
+    "label": "Strong, neutral, punt",
+}
+LABEL_ORDER = {"strong": 0, "neutral": 1, "punt": 2}
+# How close in overall value a trade target must be to the player given up.
+CALIBERS = {"0.5": "Tight (±0.5)", "1": "Equal (±1)", "2": "Loose (±2)"}
+DEFAULT_CALIBER = f"{CALIBER:g}"
+
+
+def _view(
+    recs: int, source: str, candidates: list[int], sort: str = "", caliber: str = ""
+) -> tuple[int, str, str, str, dict[str, str]]:
+    """Recommendation settings and the category sort, cleaned, plus URL params for them."""
     recs = min(max(recs, 1), MAX_LIMIT)
     source = CANDIDATES if source == CANDIDATES and candidates else ALL
-    params = {"recs": str(recs) if recs != LIMIT else "", "source": "" if source == ALL else source}
-    return recs, source, params
+    sort = sort if sort in SORTS else "standard"
+    caliber = caliber if caliber in CALIBERS else DEFAULT_CALIBER
+    params = {
+        "recs": str(recs) if recs != LIMIT else "",
+        "source": "" if source == ALL else source,
+        "sort": "" if sort == "standard" else sort,
+        "caliber": "" if caliber == DEFAULT_CALIBER else caliber,
+    }
+    return recs, source, sort, caliber, params
+
+
+def _sort_categories(categories: list[dict], sort: str) -> list[dict]:
+    """Category summaries in the chosen order; ties keep the standard category order."""
+    if sort == "best":
+        return sorted(categories, key=lambda c: -c["percentile"])
+    if sort == "worst":
+        return sorted(categories, key=lambda c: c["percentile"])
+    if sort == "label":
+        return sorted(categories, key=lambda c: (LABEL_ORDER[c["label"]], -c["percentile"]))
+    return categories
+
+
+def _move(ids: list[int], pid: int, direction: str) -> list[int]:
+    """``ids`` with ``pid`` one place up or down; unchanged at either end."""
+    if pid not in ids or direction not in ("up", "down"):
+        return ids
+    i = ids.index(pid)
+    j = i - 1 if direction == "up" else i + 1
+    if not 0 <= j < len(ids):
+        return ids
+    ids = list(ids)
+    ids[i], ids[j] = ids[j], ids[i]
+    return ids
 
 
 def _player_label(row) -> str:
@@ -169,11 +221,14 @@ def roster_page(
     add_roster: str = "",
     add_candidate: str = "",
     remove: int | None = None,
+    move: str = "",
     swap: str = "",
     punt: list[str] = Query(default=[]),
     saved: int | None = None,
     recs: int = LIMIT,
     source: str = ALL,
+    sort: str = "",
+    caliber: str = "",
     error: str = "",
     notice: str = "",
     db: Session = Depends(get_db),
@@ -192,7 +247,7 @@ def roster_page(
     except NoProjections:
         return templates.TemplateResponse(request, "roster.html", {"no_projections": True})
 
-    if add_roster or add_candidate or remove is not None or swap:
+    if add_roster or add_candidate or remove is not None or swap or move:
         problem = ""
         add_id, _, drop_id = swap.partition(":")
         if add_id.isdigit() and drop_id.isdigit() and int(drop_id) in roster_ids:
@@ -218,7 +273,11 @@ def roster_page(
         if remove is not None:
             roster_ids = [i for i in roster_ids if i != remove]
             candidate_ids = [i for i in candidate_ids if i != remove]
-        *_, view = _view(recs, source, candidate_ids)
+        move_id, _, direction = move.partition(":")
+        if move_id.isdigit():
+            roster_ids = _move(roster_ids, int(move_id), direction)
+            candidate_ids = _move(candidate_ids, int(move_id), direction)
+        *_, view = _view(recs, source, candidate_ids, sort, caliber)
         return RedirectResponse(
             _roster_url(
                 roster_ids, candidate_ids, settings, punts, saved=saved_param, error=problem, **view
@@ -226,16 +285,26 @@ def roster_page(
             status_code=303,
         )
 
-    recs, source, view = _view(recs, source, candidate_ids)
+    recs, source, sort, caliber, view = _view(recs, source, candidate_ids, sort, caliber)
     summary = summarize_roster(
-        projections, run, roster_ids, candidate_ids, settings, punts, limit=recs, source=source
+        projections,
+        run,
+        roster_ids,
+        candidate_ids,
+        settings,
+        punts,
+        limit=recs,
+        source=source,
+        caliber=float(caliber),
     )
+    data = summary.to_dict()
+    data["categories"] = _sort_categories(data["categories"], sort)
     labels = sorted(_player_label(row) for row in projections.itertuples())
     return templates.TemplateResponse(
         request,
         "roster.html",
         {
-            "summary": summary.to_dict(),
+            "summary": data,
             "labels": labels,
             "roster_param": ",".join(map(str, roster_ids)),
             "candidates_param": ",".join(map(str, candidate_ids)),
@@ -248,6 +317,18 @@ def roster_page(
             "recs": recs,
             "max_recs": MAX_LIMIT,
             "source": source,
+            "sort": sort,
+            "sorts": SORTS,
+            "caliber": caliber,
+            "calibers": CALIBERS,
+            "sort_url": lambda key: _roster_url(
+                roster_ids,
+                candidate_ids,
+                settings,
+                punts,
+                saved=saved_param,
+                **{**view, "sort": "" if key == "standard" else key},
+            ),
             "remove_url": lambda pid: _roster_url(
                 roster_ids,
                 candidate_ids,
@@ -255,6 +336,15 @@ def roster_page(
                 punts,
                 saved=saved_param,
                 remove=str(pid),
+                **view,
+            ),
+            "move_url": lambda pid, direction: _roster_url(
+                roster_ids,
+                candidate_ids,
+                settings,
+                punts,
+                saved=saved_param,
+                move=f"{pid}:{direction}",
                 **view,
             ),
             "swap_url": lambda add, drop: _roster_url(
@@ -297,7 +387,13 @@ async def save_roster(request: Request, db: Session = Depends(get_db)):
     existing = _owned(db, owner, _int(_first(form, "saved"), -1))
     update = _first(form, "action") == "update" and existing is not None
 
-    *_, view = _view(_int(_first(form, "recs"), LIMIT), _first(form, "source"), candidate_ids)
+    *_, view = _view(
+        _int(_first(form, "recs"), LIMIT),
+        _first(form, "source"),
+        candidate_ids,
+        _first(form, "sort"),
+        _first(form, "caliber"),
+    )
 
     def back(**extra):
         saved = str(existing.id) if existing else ""

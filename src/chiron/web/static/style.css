@@ -100,6 +100,8 @@ button.link { padding: 0; background: none; color: var(--link); font-weight: 400
 form.inline { display: inline; margin: 0; }
 .forms input[name="name"] { width: 12rem; }
 
+.sort { display: flex; flex-wrap: wrap; gap: 0.4rem 0.9rem; align-items: baseline; margin-bottom: 0.6rem; font-size: 0.9rem; }
+.sort a { color: var(--link); }
 .labels { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1rem; }
 .chip { padding: 0.25rem 0.7rem; border-radius: 999px; font-size: 0.85rem; background: var(--panel); }
 .chip.strong, .categories li.strong { border-left: 3px solid #8fe3a0; }
@@ -140,3 +142,20 @@ form.inline { display: inline; margin: 0; }
     table { display: block; overflow-x: auto; }
     .forms input[name="add_roster"], .forms input[name="add_candidate"] { width: 100%; }
 }
+
+.visually-hidden {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+}
+table.players td.order { white-space: nowrap; width: 1%; color: var(--muted); }
+table.players td.order a { color: var(--muted); text-decoration: none; padding: 0 0.15rem; }
+table.players td.order a:hover { color: var(--link); }
+table.players .handle { cursor: grab; padding-right: 0.25rem; }
+table.players tr[draggable="true"] { cursor: grab; }
+table.players tr.dragging { opacity: 0.45; background: var(--line); }
+
+.manual p { max-width: 48rem; }
+.manual-table td { vertical-align: top; }
+.manual-table code { white-space: nowrap; }
+.tag { display: inline-block; padding: 0.05rem 0.5rem; border-radius: 999px; font-size: 0.8rem; white-space: nowrap; }
+.tag.general { background: #1d2f45; color: var(--link); }
+.tag.roster { background: #3a2f1a; color: #f2c879; }
