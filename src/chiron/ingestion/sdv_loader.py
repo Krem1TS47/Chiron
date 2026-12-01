@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import sys
+import time
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -430,10 +431,14 @@ def load_from_raw_dir(
 ) -> list[SeasonResult]:
     files = _manifest_files(raw_dir)
     snapshots = record_snapshots(session, files, current_season=max(f.asset.season for f in files))
-    return [
-        load_season(session, group, run_id, retry_rejected)
-        for group in group_by_season(files, snapshots)
-    ]
+    results = []
+    for group in group_by_season(files, snapshots):
+        logger.info("Season %s: loading", group.season)
+        start = time.monotonic()
+        result = load_season(session, group, run_id, retry_rejected)
+        logger.info("Season %s: %s in %.1fs", group.season, result.status, time.monotonic() - start)
+        results.append(result)
+    return results
 
 
 def report_load(

@@ -5,12 +5,20 @@ explanation is built from the numbers returned with it.
 """
 
 from dataclasses import asdict, dataclass, field
+from datetime import timedelta
 
 import pandas as pd
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from chiron.analysis.recommend import Recommendation, expected_wins, recommend_swaps
+from chiron.analysis.recommend import (
+    LIMIT,
+    MAX_LIMIT,
+    Recommendation,
+    expected_wins,
+    recommend_swaps,
+    strong_count,
+)
 from chiron.analysis.scoring import (
     NEUTRAL,
     PUNT,
@@ -30,6 +38,9 @@ from chiron.db.models import Player, PlayerProjection, ProjectionRun
 
 MAX_PLAYERS = 20
 CONTRIBUTORS = 2
+# Searching all players skips anyone without a game in this many days (likely injured or out).
+RECENT_DAYS = 14
+ALL, CANDIDATES = "all", "candidates"
 
 
 @dataclass
@@ -66,6 +77,9 @@ class RosterSummary:
     assumptions: list[str]
     punts: list[str] = field(default_factory=list)
     expected_wins: float | None = None
+    strong_count: int | None = None
+    recommendation_source: str = ALL
+    searched_players: int = 0
     recommendations: list[Recommendation] = field(default_factory=list)
 
     def by_label(self, label: str) -> list[str]:
@@ -85,7 +99,10 @@ class RosterSummary:
             "assumptions": self.assumptions,
             "punts": self.punts,
             "expected_wins": self.expected_wins,
+            "strong_count": self.strong_count,
             "counted_categories": len(CATEGORIES) - len(self.punts),
+            "recommendation_source": self.recommendation_source,
+            "searched_players": self.searched_players,
             "recommendations": [r.to_dict() for r in self.recommendations],
         }
 
@@ -106,6 +123,7 @@ def load_projections(session: Session) -> tuple[pd.DataFrame, ProjectionRun]:
             Player.team_abbrev,
             Player.position,
             PlayerProjection.games_season,
+            PlayerProjection.last_game_date,
             *(getattr(PlayerProjection, s) for s in PROJECTED_STATS),
         )
         .join(Player, Player.id == PlayerProjection.player_id)
@@ -186,11 +204,16 @@ def _assumptions(settings: LeagueSettings, run: ProjectionRun) -> list[str]:
         "eight categories.",
         f"Strong means better than {STRONG_PERCENTILE:.0%} of same-size rosters from that pool; "
         f"punt means worse than {1 - PUNT_PERCENTILE:.0%}.",
+        "Recommendations aim for as many strong categories as possible among the ones you "
+        "don't punt, then for more expected category wins. A swap that would cost a strong "
+        "category is never recommended.",
         "Expected category wins treat the share of rosters you beat in a category as your chance "
         "of winning it against a typical opponent; weekly swings and how categories move "
         "together are not modelled.",
-        "Recommendations assume the candidates are available and that any roster player can "
-        "be dropped.",
+        f"Searching all players skips anyone without a game in the {RECENT_DAYS} days before "
+        f"{run.as_of_date.isoformat()}, and assumes every player searched is available; limit "
+        "the search to your candidates to use only your waiver wire. Any roster player can be "
+        "dropped.",
     ]
 
 
@@ -214,6 +237,20 @@ def _player_rows(df: pd.DataFrame, z: pd.DataFrame) -> list[dict]:
             }
         )
     return rows
+
+
+def search_pool(
+    projections: pd.DataFrame, run: ProjectionRun, roster: pd.DataFrame, candidates: pd.DataFrame
+) -> pd.DataFrame:
+    """Players to try adding: everyone recently active and not rostered, plus the candidates."""
+    active = projections["games_season"] > 0
+    if "last_game_date" in projections:
+        recent = pd.to_datetime(projections["last_game_date"]) >= pd.Timestamp(
+            run.as_of_date - timedelta(days=RECENT_DAYS)
+        )
+        active &= recent
+    pool = projections[active & ~projections.index.isin(roster.index)]
+    return pd.concat([candidates, pool.drop(index=candidates.index, errors="ignore")])
 
 
 def summarize_category(
@@ -253,8 +290,13 @@ def summarize_roster(
     candidate_ids: list[int] | None = None,
     settings: LeagueSettings | None = None,
     punts: list[str] | None = None,
+    limit: int = LIMIT,
+    source: str = ALL,
 ) -> RosterSummary:
+    """``source`` is where recommended adds come from: ALL players or only the CANDIDATES."""
     settings = settings or LeagueSettings()
+    limit = min(max(limit, 1), MAX_LIMIT)
+    source = CANDIDATES if source == CANDIDATES else ALL
     punted = frozenset(c for c in punts or [] if c in CATEGORIES)
     if len(punted) == len(CATEGORIES):
         punted = frozenset()  # Punting everything leaves nothing to compare.
@@ -266,7 +308,10 @@ def summarize_roster(
     candidates = projections.loc[[i for i in candidate_ids if i in projections.index]]
 
     pool = build_pool(projections, settings)
-    z = z_scores(pd.concat([roster, candidates]), pool)
+    z = z_scores(projections, pool)
+    search = (
+        candidates if source == CANDIDATES else search_pool(projections, run, roster, candidates)
+    )
     categories = (
         [summarize_category(c, roster, z.loc[roster.index, c], pool) for c in CATEGORIES]
         if len(roster)
@@ -287,5 +332,10 @@ def summarize_roster(
         assumptions=_assumptions(settings, run),
         punts=[c for c in CATEGORIES if c in punted],
         expected_wins=round(expected_wins(shares, punted), 3) if categories else None,
-        recommendations=recommend_swaps(roster, candidates, z, punted),
+        strong_count=strong_count(shares, punted) if categories else None,
+        recommendation_source=source,
+        searched_players=len(search) if len(roster) else 0,
+        recommendations=recommend_swaps(
+            roster, search, z, punted, limit, candidates={int(i) for i in candidates.index}
+        ),
     )

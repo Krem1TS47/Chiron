@@ -68,6 +68,7 @@ td a { color: var(--link); }
 
 .muted { color: var(--muted); font-size: 0.85rem; }
 .error { color: #ff9b9b; }
+.notice { color: #8fe3a0; }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
 td.pos { color: #8fe3a0; }
 td.neg { color: #ff9b9b; }
@@ -94,6 +95,10 @@ button {
     font-weight: 600;
     cursor: pointer;
 }
+button.secondary { background: transparent; color: var(--accent); border: 1px solid var(--accent); }
+button.link { padding: 0; background: none; color: var(--link); font-weight: 400; }
+form.inline { display: inline; margin: 0; }
+.forms input[name="name"] { width: 12rem; }
 
 .labels { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1rem; }
 .chip { padding: 0.25rem 0.7rem; border-radius: 999px; font-size: 0.85rem; background: var(--panel); }
@@ -106,10 +111,22 @@ button {
 .categories p { margin: 0.25rem 0 0; }
 .assumptions { color: var(--muted); }
 
-.punts fieldset { border: 1px solid var(--line); border-radius: 4px; padding: 0.4rem 0.7rem; }
+.plan { display: flex; flex-direction: column; gap: 0.75rem; margin-bottom: 1rem; }
+.plan fieldset, .punts fieldset { border: 1px solid var(--line); border-radius: 4px; padding: 0.4rem 0.7rem; }
 .punts legend { font-size: 0.85rem; color: var(--muted); }
-.forms label.check { flex-direction: row; align-items: center; gap: 0.25rem; display: inline-flex; margin-right: 0.6rem; color: var(--text); }
-.forms label.check input { margin: 0; }
+.plan-options { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 1rem; }
+.plan label { display: inline-flex; flex-direction: column; font-size: 0.85rem; color: var(--muted); }
+.plan label.check, .forms label.check { flex-direction: row; align-items: center; gap: 0.25rem; display: inline-flex; margin-right: 0.6rem; color: var(--text); }
+.forms label.check input, .plan label.check input { margin: 0; }
+.plan label.check { flex-direction: row; align-items: center; gap: 0.3rem; margin: 0.2rem 0.8rem 0.2rem 0; color: var(--text); font-size: 0.95rem; }
+.plan label.check.strong { border-bottom: 2px solid #8fe3a0; }
+.plan label.check.punt { border-bottom: 2px solid #ff9b9b; }
+.plan select {
+    margin-top: 0.25rem; padding: 0.35rem 0.5rem; background: var(--panel); color: var(--text);
+    border: 1px solid var(--line); border-radius: 4px;
+}
+.badge { padding: 0.1rem 0.5rem; border-radius: 999px; font-size: 0.8rem; background: var(--line); }
+.badge.strong { background: #1f3b2a; color: #8fe3a0; }
 
 .recommendations { padding-left: 1.2rem; }
 .recommendations > li { background: var(--panel); padding: 0.7rem 0.9rem; margin-bottom: 0.6rem; }

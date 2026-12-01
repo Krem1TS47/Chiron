@@ -95,8 +95,12 @@ projected as makes and attempts, because a team's percentage is total makes over
 ### Roster analysis
 
 The **Roster** page (`/roster`) lets you enter your roster and the candidates available to you by
-name. The lists live in the page URL, so there is no account and nothing is stored; bookmark or
-share the link to keep a roster.
+name. The lists live in the page URL, so a link always reopens the same roster on any device.
+
+**Save roster** stores the roster, candidates, league settings and punts in `saved_rosters`, and
+the home page lists them. There are no accounts: saved rosters belong to a browser through a
+random id in an HTTP-only cookie (`chiron_owner`, kept for a year from the last save). Other
+visitors can't see, edit or delete them, and clearing cookies loses them. Up to 20 per browser.
 
 - **Player values** (`analysis/valuation.py`): each player's projected per-game number in each
   category is turned into a z-score against the pool a league would roster: the top
@@ -111,18 +115,26 @@ share the link to keep a roster.
   or percentage, the average roster's, the estimated share it beats, and the players who help or
   hurt most. The page and API list the assumptions behind them (per game played, no injuries or
   schedule, the pool definition).
-- **Add and drop recommendations** (`analysis/recommend.py`): swaps are ranked by expected
-  category wins, the sum over counted categories of the share of rosters beaten, used as the
-  chance of winning that category against a typical opponent. Because the share flattens out at
-  both ends, little is gained by adding to a category the roster already dominates or is far
-  behind in. Every candidate is tried against every drop; each candidate is shown with its best
-  drop if that raises expected wins by at least 0.01, and the top five are listed. Each one gives
-  the change in expected wins, the gains and costs per category (per-game totals or percentages,
-  and share of rosters beaten), and tradeoffs such as a category changing label. **Make this
-  move** applies the swap to the roster in the URL.
-- **Punts**: categories you punt on purpose are left out of expected wins, so a recommendation
-  never trades for them; changes to them are still listed as tradeoffs. Punting all eight is
-  ignored.
+- **Page order:** (1) enter the roster and, optionally, candidates; (2) see the current strong,
+  neutral and punt categories; (3) choose which categories to punt, how many players to
+  recommend (1–20, default 5) and, if you entered candidates, whether to search only them;
+  (4) get the recommended players.
+- **Add and drop recommendations** (`analysis/recommend.py`): the goal is as many strong
+  categories as possible among the ones you don't punt. Swaps are ranked by that count, then by
+  expected category wins: the sum over counted categories of the share of rosters beaten, used
+  as the chance of winning that category against a typical opponent. A swap is recommended only
+  if it adds a strong category, or keeps the same number and raises expected wins by at least
+  0.01, so it never costs a strong category. Every player searched is tried against every roster
+  player (vectorized, about 40 ms for 400+ players) and shown with their best drop. Each one
+  gives the categories that become strong, the change in expected wins, the gains and costs per
+  category (per-game totals or percentages, and share of rosters beaten), and tradeoffs such as
+  a category changing label. **Make this move** applies the swap to the roster in the URL.
+- **Who is searched:** by default every projected player not on your roster who played in the 14
+  days before the projection date, plus your candidates. Players already rostered in your league
+  aren't known, so limit the search to your candidates to stick to your actual waiver wire.
+- **Punts**: categories you punt on purpose are left out of the strong count and expected wins,
+  so a recommendation never trades for them; changes to them are still listed as tradeoffs.
+  Punting all eight is ignored.
 
 ## Quick Start
 
@@ -158,14 +170,16 @@ Builds run `pip check`, so a stale lock fails the build.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/` | Home page with data status |
+| GET | `/` | Home page: your saved rosters and data status |
 | GET | `/health` | Health check, including the database |
 | GET | `/api/v1/players` | Players with team and position |
 | GET | `/api/v1/pipeline/status` | Last run of each pipeline |
 | GET | `/api/v1/projections` | Current per-game projections (`?player_id=`, `?include_inputs=true`) |
 | GET | `/api/v1/projections/run` | Current run: method per stat and backtest results |
 | GET | `/roster` | Roster page: enter a roster, candidates and punts; see the category summary and add and drop recommendations |
-| POST | `/api/v1/analysis/roster` | Category summary and recommendations for `{"roster": [ids], "candidates": [ids], "teams", "roster_size", "punts": ["FT%", ...]}` |
+| POST | `/roster/save` | Save the roster on the page, or update the saved roster it came from (form) |
+| POST | `/roster/saved/{id}/delete` | Delete one of your saved rosters (form) |
+| POST | `/api/v1/analysis/roster` | Category summary and recommendations for `{"roster": [ids], "candidates": [ids], "teams", "roster_size", "punts": ["FT%", ...], "limit": 5, "source": "all" \| "candidates"}` |
 
 ## Deployment
 
@@ -209,5 +223,6 @@ tests/            # pytest suite with synthetic sportsdataverse fixtures
 - Recommendation history comparing projected and actual outcomes.
 - Alternative recommendations that make the tradeoff between a safer move and a higher-upside move clear.
 - League integrations to reduce manual entry, once the core workflow is useful.
+- More data sources via Playwright: browse or screenshot stats sites and other pages that have no file or API (injury reports, depth charts, news), with a parsing step that turns them into rows. Storage would have to change to hold raw pages and screenshots, and to track where each parsed value came from. Check each site's terms first.
 
 Roster analysis and waiver tools already exist, so differentiation is an open question. Chiron can test whether clear explanations, league-specific recommendations, and explicit uncertainty help managers make decisions. Validate the MVP with fantasy managers making real add/drop decisions, observing whether they return and what information they still seek elsewhere. Review the upstream data source's terms and reliability before relying on it for a commercial product.

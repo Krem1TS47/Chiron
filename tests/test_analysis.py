@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 
 import numpy as np
 import pandas as pd
@@ -6,7 +6,7 @@ import pytest
 
 from chiron.analysis import recommend
 from chiron.analysis import roster as roster_mod
-from chiron.analysis.roster import summarize_roster
+from chiron.analysis.roster import ALL, CANDIDATES, RECENT_DAYS, summarize_roster
 from chiron.analysis.scoring import NEUTRAL, PUNT, STRONG, label_for
 from chiron.analysis.valuation import LeagueSettings, build_pool, raw_values, z_scores
 from chiron.categories import CATEGORIES
@@ -138,60 +138,108 @@ def _weakest(df, n=SMALL.roster_size):
     return [int(i) for i in z["total"].nsmallest(n).index], z
 
 
+def _key(summary):
+    return summary.strong_count, summary.expected_wins
+
+
 def test_a_clearly_better_candidate_is_recommended_for_the_best_drop():
     df = make_projections()
     roster_ids, z = _weakest(df)
     best = int(z["total"].idxmax())
-    summary = summarize_roster(df, RUN, roster_ids, candidate_ids=[best], settings=SMALL)
+    summary = summarize_roster(df, RUN, roster_ids, [best], SMALL, source=CANDIDATES)
     (rec,) = summary.recommendations
-    assert rec.add["player_id"] == best and rec.gain >= recommend.MIN_GAIN
+    assert rec.add["player_id"] == best and rec.add["is_candidate"]
+    assert rec.strong_before == summary.strong_count
     assert rec.expected_wins_before == pytest.approx(summary.expected_wins, abs=1e-3)
 
-    # The chosen drop is the one that leaves the most expected wins.
-    def wins_after(drop):
+    # The chosen drop leaves the most strong categories, then the most expected wins,
+    # and the fast search agrees with re-summarizing the swapped roster.
+    def after(drop):
         swapped = [best if i == drop else i for i in roster_ids]
-        return summarize_roster(df, RUN, swapped, settings=SMALL).expected_wins
+        return _key(summarize_roster(df, RUN, swapped, settings=SMALL))
 
-    chosen = wins_after(rec.drop["player_id"])
-    assert chosen == pytest.approx(rec.expected_wins_after, abs=1e-3)
-    assert all(wins_after(d) <= chosen + 1e-9 for d in roster_ids)
+    chosen = after(rec.drop["player_id"])
+    assert chosen[0] == rec.strong_after
+    assert chosen[1] == pytest.approx(rec.expected_wins_after, abs=1e-3)
+    assert all(after(d) <= (chosen[0], chosen[1] + 1e-9) for d in roster_ids)
 
     assert rec.explanation.startswith(f"Add Player {best - 1000}, drop ")
-    assert (
-        f"{rec.expected_wins_before:.2f} to {rec.expected_wins_after:.2f} of 8" in rec.explanation
-    )
     assert rec.gains and rec.gains[0] in rec.explanation
+
+
+def test_recommendations_aim_for_more_strong_categories():
+    df = make_projections()
+    roster_ids, _ = _weakest(df)
+    summary = summarize_roster(df, RUN, roster_ids, settings=SMALL, limit=8)
+    recs = summary.recommendations
+    assert len(recs) == 8 and summary.recommendation_source == ALL
+    assert summary.searched_players == len(df) - len(roster_ids)
+    keys = [(r.strong_after, r.expected_wins_after) for r in recs]
+    assert keys == sorted(keys, reverse=True)
+    assert len({r.add["player_id"] for r in recs}) == len(recs)
+    assert not {r.add["player_id"] for r in recs} & set(roster_ids)
+    for r in recs:
+        # Never costs a strong category; without a new one it must raise expected wins.
+        assert r.strong_after > r.strong_before or (
+            r.strong_after == r.strong_before and r.gain >= recommend.MIN_GAIN
+        )
+    top = recs[0]
+    if top.strong_after > top.strong_before:
+        assert top.becomes_strong
+        assert f"strong categories go from {top.strong_before} to {top.strong_after}" in (
+            top.explanation
+        )
+
+
+def test_recommendation_count_is_limited():
+    df = make_projections()
+    roster_ids, _ = _weakest(df)
+    assert len(summarize_roster(df, RUN, roster_ids, settings=SMALL, limit=2).recommendations) == 2
+    assert len(summarize_roster(df, RUN, roster_ids, settings=SMALL, limit=99).recommendations) <= (
+        recommend.MAX_LIMIT
+    )
 
 
 def test_candidates_that_do_not_help_are_not_recommended():
     df = make_projections()
-    z = z_scores(df, build_pool(df, SMALL))
-    roster_ids = [int(i) for i in z["total"].nlargest(SMALL.roster_size).index]
-    worst = int(z["total"].idxmin())
-    summary = summarize_roster(df, RUN, roster_ids, candidate_ids=[worst], settings=SMALL)
-    assert summary.recommendations == []
-    assert summarize_roster(df, RUN, roster_ids, settings=SMALL).recommendations == []
+    roster_ids, _ = _weakest(df)
+    # Worse than every roster player in every category, so no swap can help.
+    roster = df.loc[roster_ids]
+    dud = roster.iloc[0].copy()
+    for stat in ("points", "rebounds", "assists", "steals", "blocks", "fg3_made"):
+        dud[stat] = roster[stat].min() / 2
+    dud["fg_attempted"], dud["fg_made"] = roster["fg_attempted"].max() * 2, 0.0
+    dud["ft_attempted"], dud["ft_made"] = roster["ft_attempted"].max() * 2, 0.0
+    dud.name = 9999
+    df = pd.concat([df, dud.to_frame().T.astype(df.dtypes.to_dict())])
+    summary = summarize_roster(df, RUN, roster_ids, [9999], SMALL, source=CANDIDATES)
+    assert summary.recommendations == [] and summary.searched_players == 1
 
 
-def test_recommendations_are_ranked_and_limited():
+def test_search_skips_players_without_a_recent_game_unless_entered():
     df = make_projections()
+    df["last_game_date"] = RUN.as_of_date - timedelta(days=1)
     roster_ids, z = _weakest(df)
-    candidates = [int(i) for i in z["total"].nlargest(8).index]
-    recs = summarize_roster(df, RUN, roster_ids, candidates, settings=SMALL).recommendations
-    assert len(recs) == recommend.LIMIT
-    gains = [r.gain for r in recs]
-    assert gains == sorted(gains, reverse=True)
-    assert len({r.add["player_id"] for r in recs}) == len(recs)
+    best = int(z["total"].idxmax())
+    df.loc[best, "last_game_date"] = RUN.as_of_date - timedelta(days=RECENT_DAYS + 1)
+
+    adds = {
+        r.add["player_id"]
+        for r in summarize_roster(df, RUN, roster_ids, settings=SMALL, limit=20).recommendations
+    }
+    assert best not in adds
+    entered = summarize_roster(df, RUN, roster_ids, [best], SMALL, limit=20)
+    assert best in {r.add["player_id"] for r in entered.recommendations}
 
 
 def test_punted_categories_are_not_counted():
     df = make_projections()
     roster_ids, z = _weakest(df)
-    # A candidate whose value is almost all FT%: punting FT% should take the swap away.
+    # A candidate whose value is mostly FT%: punting FT% should take the swap away.
     shooter = int(z["FT%"].idxmax())
-    punts = ["FT%"]
-    full = summarize_roster(df, RUN, roster_ids, [shooter], settings=SMALL)
-    punted = summarize_roster(df, RUN, roster_ids, [shooter], settings=SMALL, punts=punts)
+    kwargs = {"settings": SMALL, "source": CANDIDATES}
+    full = summarize_roster(df, RUN, roster_ids, [shooter], **kwargs)
+    punted = summarize_roster(df, RUN, roster_ids, [shooter], punts=["FT%"], **kwargs)
     assert punted.punts == ["FT%"] and punted.to_dict()["counted_categories"] == 7
     assert punted.expected_wins == pytest.approx(
         full.expected_wins - next(c.percentile for c in full.categories if c.category == "FT%"),
@@ -199,7 +247,7 @@ def test_punted_categories_are_not_counted():
     )
     for rec in punted.recommendations:
         ft = next(c for c in rec.changes if c.category == "FT%")
-        assert not ft.counted
+        assert not ft.counted and "FT%" not in rec.becomes_strong
         assert "FT%" not in " ".join(rec.gains + rec.costs)
         if abs(ft.change) >= recommend.MENTION:
             assert any("because you punt it" in t for t in rec.tradeoffs)
@@ -214,12 +262,12 @@ def test_invalid_or_total_punts_are_ignored():
 
 def test_recommendation_serializes_with_gain():
     df = make_projections()
-    roster_ids, z = _weakest(df)
-    best = int(z["total"].idxmax())
-    data = summarize_roster(df, RUN, roster_ids, [best], settings=SMALL).to_dict()
-    (rec,) = data["recommendations"]
+    roster_ids, _ = _weakest(df)
+    data = summarize_roster(df, RUN, roster_ids, settings=SMALL).to_dict()
+    rec = data["recommendations"][0]
     assert rec["gain"] == pytest.approx(
         rec["expected_wins_after"] - rec["expected_wins_before"], abs=1e-3
     )
     assert {c["category"] for c in rec["changes"]} == set(CATEGORIES)
     assert all("change" in c for c in rec["changes"])
+    assert data["strong_count"] == rec["strong_before"]

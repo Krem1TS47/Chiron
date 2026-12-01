@@ -3,8 +3,8 @@
 {% block content %}
 <section class="hero">
     <h1>Roster analysis</h1>
-    <p>Add your roster and the players available to you. Chiron sorts your eight categories into
-        strong, neutral and punt, and shows the numbers behind each one.</p>
+    <p>Add your roster to see your strong, neutral and punt categories. Then choose what to punt,
+        and Chiron finds the players who give you the most strong categories.</p>
 </section>
 
 {% if no_projections %}
@@ -12,56 +12,28 @@
 {% else %}
 
 {% if error %}<p class="error">{{ error }}</p>{% endif %}
+{% if notice %}<p class="notice">{{ notice }}</p>{% endif %}
 
 <datalist id="players">
     {% for label in labels %}<option value="{{ label }}">{% endfor %}
 </datalist>
 
-{% macro state_fields() %}
+{% macro roster_fields() %}
 <input type="hidden" name="roster" value="{{ roster_param }}">
 <input type="hidden" name="candidates" value="{{ candidates_param }}">
-<input type="hidden" name="teams" value="{{ settings.teams }}">
-<input type="hidden" name="roster_size" value="{{ settings.roster_size }}">
-{% for c in punts %}<input type="hidden" name="punt" value="{{ c }}">{% endfor %}
+{% if saved_roster %}<input type="hidden" name="saved" value="{{ saved_roster.id }}">{% endif %}
 {% endmacro %}
 
-<section class="forms">
-    <form method="get" action="/roster">
-        {{ state_fields() }}
-        <label>Add to roster
-            <input name="add_roster" list="players" placeholder="Player name" autocomplete="off">
-        </label>
-        <button type="submit">Add</button>
-    </form>
-    <form method="get" action="/roster">
-        {{ state_fields() }}
-        <label>Add a candidate
-            <input name="add_candidate" list="players" placeholder="Player name" autocomplete="off">
-        </label>
-        <button type="submit">Add</button>
-    </form>
-    <form method="get" action="/roster" class="league">
-        <input type="hidden" name="roster" value="{{ roster_param }}">
-        <input type="hidden" name="candidates" value="{{ candidates_param }}">
-        <label>Teams <input type="number" name="teams" min="2" max="30" value="{{ settings.teams }}"></label>
-        <label>Roster size <input type="number" name="roster_size" min="1" max="20" value="{{ settings.roster_size }}"></label>
-        {% for c in punts %}<input type="hidden" name="punt" value="{{ c }}">{% endfor %}
-        <button type="submit">Update league</button>
-    </form>
-    <form method="get" action="/roster" class="punts">
-        <input type="hidden" name="roster" value="{{ roster_param }}">
-        <input type="hidden" name="candidates" value="{{ candidates_param }}">
-        <input type="hidden" name="teams" value="{{ settings.teams }}">
-        <input type="hidden" name="roster_size" value="{{ settings.roster_size }}">
-        <fieldset>
-            <legend>Categories you punt</legend>
-            {% for c in categories %}
-            <label class="check"><input type="checkbox" name="punt" value="{{ c }}" {{ "checked" if c in punts }}> {{ c }}</label>
-            {% endfor %}
-        </fieldset>
-        <button type="submit">Update punts</button>
-    </form>
-</section>
+{% macro league_fields() %}
+<input type="hidden" name="teams" value="{{ settings.teams }}">
+<input type="hidden" name="roster_size" value="{{ settings.roster_size }}">
+{% endmacro %}
+
+{% macro plan_fields() %}
+{% for c in punts %}<input type="hidden" name="punt" value="{{ c }}">{% endfor %}
+<input type="hidden" name="recs" value="{{ recs }}">
+<input type="hidden" name="source" value="{{ source }}">
+{% endmacro %}
 
 {% macro player_table(players) %}
 <table>
@@ -94,7 +66,49 @@
 </table>
 {% endmacro %}
 
-<h2>Roster</h2>
+<h2>1. Your roster</h2>
+<section class="forms">
+    <form method="get" action="/roster">
+        {{ roster_fields() }}{{ league_fields() }}{{ plan_fields() }}
+        <label>Add to roster
+            <input name="add_roster" list="players" placeholder="Player name" autocomplete="off">
+        </label>
+        <button type="submit">Add</button>
+    </form>
+    <form method="get" action="/roster">
+        {{ roster_fields() }}{{ league_fields() }}{{ plan_fields() }}
+        <label>Add a candidate (optional)
+            <input name="add_candidate" list="players" placeholder="Player name" autocomplete="off">
+        </label>
+        <button type="submit">Add</button>
+    </form>
+    <form method="get" action="/roster" class="league">
+        {{ roster_fields() }}{{ plan_fields() }}
+        <label>Teams <input type="number" name="teams" min="2" max="30" value="{{ settings.teams }}"></label>
+        <label>Roster size <input type="number" name="roster_size" min="1" max="20" value="{{ settings.roster_size }}"></label>
+        <button type="submit">Update league</button>
+    </form>
+    {% if summary.players %}
+    <form method="post" action="/roster/save" class="save">
+        {{ roster_fields() }}{{ league_fields() }}{{ plan_fields() }}
+        <label>Roster name
+            <input name="name" maxlength="60" placeholder="My league"
+                value="{{ saved_roster.name if saved_roster else '' }}">
+        </label>
+        {% if saved_roster %}
+        <button type="submit" name="action" value="update">Update saved roster</button>
+        <button type="submit" name="action" value="new" class="secondary">Save as new</button>
+        {% else %}
+        <button type="submit" name="action" value="new">Save roster</button>
+        {% endif %}
+    </form>
+    {% endif %}
+</section>
+{% if saved_roster %}
+<p class="muted">Editing saved roster “{{ saved_roster.name }}”. Changes aren't saved until you
+    press Update saved roster.</p>
+{% endif %}
+
 {% if summary.players %}
 {{ player_table(summary.players) }}
 <p class="muted">Per-game projections. Value is the sum of category z-scores against the rostered
@@ -104,7 +118,7 @@
 {% endif %}
 
 {% if summary.categories %}
-<h2>Categories</h2>
+<h2>2. Current categories</h2>
 <div class="labels">
     <span class="chip strong">Strong: {{ summary.strong|join(", ") or "none" }}</span>
     <span class="chip neutral">Neutral: {{ summary.neutral|join(", ") or "none" }}</span>
@@ -118,18 +132,58 @@
     </li>
     {% endfor %}
 </ul>
-{% endif %}
 
-<h2>Recommendations</h2>
+<h2>3. Choose your punts</h2>
+<form method="get" action="/roster" class="plan">
+    {{ roster_fields() }}{{ league_fields() }}
+    <fieldset>
+        <legend>Categories to punt; recommendations ignore them</legend>
+        {% for c in categories %}
+        {% set label = (summary.categories|selectattr("category", "equalto", c)|first).label %}
+        <label class="check {{ label }}">
+            <input type="checkbox" name="punt" value="{{ c }}" {{ "checked" if c in punts }}>
+            {{ c }} <span class="muted">{{ label }}</span>
+        </label>
+        {% endfor %}
+    </fieldset>
+    <div class="plan-options">
+        <label>Players to recommend
+            <select name="recs">
+                {% for n in range(1, max_recs + 1) %}
+                <option value="{{ n }}" {{ "selected" if n == recs }}>{{ n }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        {% if summary.candidates %}
+        <fieldset class="source">
+            <legend>Search</legend>
+            <label class="check"><input type="radio" name="source" value="all" {{ "checked" if source == "all" }}> All players</label>
+            <label class="check"><input type="radio" name="source" value="candidates" {{ "checked" if source == "candidates" }}> Only my candidates</label>
+        </fieldset>
+        {% endif %}
+        <button type="submit">Find players</button>
+    </div>
+</form>
+
+<h2>4. Recommended players</h2>
+<p class="muted">Now: {{ summary.strong_count }} of {{ summary.counted_categories }} counted
+    categories strong, {{ "%.2f"|format(summary.expected_wins) }} expected category
+    wins{% if summary.punts %}, punting {{ summary.punts|join(", ") }}{% endif %}.
+    Searched {{ summary.searched_players }}
+    {{ "of your candidates" if summary.recommendation_source == "candidates" else "recently active players not on your roster" }},
+    each with the drop that helps most.</p>
 {% if summary.recommendations %}
-<p class="muted">Expected category wins now: {{ "%.2f"|format(summary.expected_wins) }} of
-    {{ summary.counted_categories }}{% if summary.punts %} (punting {{ summary.punts|join(", ") }}){% endif %}.
-    Each candidate is shown with the drop that helps most.</p>
 <ol class="recommendations">
     {% for r in summary.recommendations %}
     <li>
         <div class="rec-head">
-            <strong>Add {{ r.add.full_name }}, drop {{ r.drop.full_name }}</strong>
+            <strong>Add {{ r.add.full_name }}</strong>
+            <span class="muted">{{ r.add.team or "" }} {{ r.add.position or "" }}</span>
+            {% if r.add.is_candidate %}<span class="badge">your candidate</span>{% endif %}
+            <span>drop {{ r.drop.full_name }}</span>
+            {% if r.strong_after > r.strong_before %}
+            <span class="badge strong">+{{ r.strong_after - r.strong_before }} strong: {{ r.becomes_strong|join(", ") }}</span>
+            {% endif %}
             <span class="gain">{{ "%+.2f"|format(r.gain) }} expected wins</span>
             <a href="{{ swap_url(r.add.player_id, r.drop.player_id) }}">Make this move</a>
         </div>
@@ -140,18 +194,16 @@
     </li>
     {% endfor %}
 </ol>
-{% elif summary.players and summary.candidates %}
-<p class="empty">None of your candidates would raise your expected category wins. Your roster
-    is better off as it is.</p>
 {% else %}
-<p class="empty">Add a roster and some candidates to get add and drop recommendations.</p>
+<p class="empty">No player would add a strong category or raise your expected category wins.
+    Your roster is better off as it is{% if summary.recommendation_source == "candidates" %};
+    try searching all players{% endif %}.</p>
+{% endif %}
 {% endif %}
 
-<h2>Candidates</h2>
 {% if summary.candidates %}
+<h2>Your candidates</h2>
 {{ player_table(summary.candidates) }}
-{% else %}
-<p class="empty">No candidates yet. Add the players available on your waiver wire.</p>
 {% endif %}
 
 {% if summary.unknown_ids %}

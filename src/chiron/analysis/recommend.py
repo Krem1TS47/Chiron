@@ -1,29 +1,40 @@
-"""Add and drop recommendations: swap a candidate in for a roster player.
+"""Add and drop recommendations: swap a player in for a roster player.
 
-Swaps are ranked by expected category wins: the sum, over the categories that
-count, of the share of same-size rosters the roster beats in each one (see
-``analysis.scoring``). That share is used as the chance of winning the
-category against a typical opponent. Because it flattens out at both ends, a
-swap gains little by adding to a category the roster already dominates or is far
-behind in, which is how punting works without a special rule. Categories the
-user punts on purpose are left out of the count entirely.
+The goal is as many strong categories as possible among the categories the user
+counts (everything they don't punt). A category is strong when the roster beats
+at least 75% of same-size rosters from the pool (see ``analysis.scoring``).
 
-Each candidate is paired with the drop that helps most, so the list shows the
-best move for every available player.
+Swaps are ranked by that count first. Ties are broken by expected category wins:
+the sum, over counted categories, of the share of rosters beaten, used as the
+chance of winning that category against a typical opponent. A swap is only
+recommended if it adds a strong category, or keeps the same number and raises
+expected wins by at least MIN_GAIN, so a swap never costs a strong category.
+
+Every player in the search is tried against every roster player, and each is
+paired with the drop that leaves the best result.
 """
 
+import math
 from dataclasses import asdict, dataclass, field
 
+import numpy as np
 import pandas as pd
 
-from chiron.analysis.scoring import fmt, label_for, percentile, roster_score, roster_value
+from chiron.analysis.scoring import (
+    STRONG_PERCENTILE,
+    fmt,
+    label_for,
+    percentiles,
+    roster_value,
+)
 from chiron.categories import CATEGORIES, PERCENTAGES
 
-# Smallest gain in expected category wins worth recommending.
+# Smallest gain in expected category wins worth recommending, when no category turns strong.
 MIN_GAIN = 0.01
 # Smallest change in share of rosters beaten that an explanation mentions.
 MENTION = 0.01
 LIMIT = 5
+MAX_LIMIT = 20
 
 
 @dataclass
@@ -48,10 +59,13 @@ class CategoryChange:
 class Recommendation:
     add: dict
     drop: dict
+    strong_before: int
+    strong_after: int
     expected_wins_before: float
     expected_wins_after: float
     counted_categories: int
     changes: list[CategoryChange]
+    becomes_strong: list[str] = field(default_factory=list)
     gains: list[str] = field(default_factory=list)
     costs: list[str] = field(default_factory=list)
     tradeoffs: list[str] = field(default_factory=list)
@@ -73,12 +87,21 @@ def expected_wins(shares: dict[str, float], punts: frozenset[str]) -> float:
     return sum(share for category, share in shares.items() if category not in punts)
 
 
-def _shares(z_sums: dict[str, float], players: int) -> dict[str, float]:
-    return {c: percentile(roster_score(z_sums[c], players)) for c in CATEGORIES}
+def strong_count(shares: dict[str, float], punts: frozenset[str]) -> int:
+    return sum(
+        1 for category, share in shares.items()
+        if category not in punts and share >= STRONG_PERCENTILE
+    )  # fmt: skip
 
 
-def _player(row: pd.Series) -> dict:
-    return {"player_id": int(row.name), "full_name": row["full_name"], "team": row["team_abbrev"]}
+def _player(row: pd.Series, candidates: set[int]) -> dict:
+    return {
+        "player_id": int(row.name),
+        "full_name": row["full_name"],
+        "team": row["team_abbrev"],
+        "position": row["position"],
+        "is_candidate": int(row.name) in candidates,
+    }
 
 
 def _share(share: float) -> str:
@@ -97,13 +120,16 @@ def _describe(c: CategoryChange) -> str:
     )
 
 
-def explain(rec: Recommendation, punts: frozenset[str]) -> None:
+def explain(rec: Recommendation) -> None:
     """Fill in gains, costs, tradeoffs and the explanation from the numbers."""
     counted = [c for c in rec.changes if c.counted]
     gains = sorted((c for c in counted if c.change >= MENTION), key=lambda c: -c.change)
     costs = sorted((c for c in counted if c.change <= -MENTION), key=lambda c: c.change)
     rec.gains = [_describe(c) for c in gains]
     rec.costs = [_describe(c) for c in costs]
+    rec.becomes_strong = [
+        c.category for c in counted if c.label_after == "strong" and c.label_before != "strong"
+    ]
 
     for c in counted:
         if c.label_before != c.label_after:
@@ -115,11 +141,18 @@ def explain(rec: Recommendation, punts: frozenset[str]) -> None:
                 f"{fmt(c.category, c.after)}) but is not counted because you punt it."
             )
 
-    add, drop = rec.add["full_name"], rec.drop["full_name"]
+    add, drop, n = rec.add["full_name"], rec.drop["full_name"], rec.counted_categories
+    if rec.strong_after != rec.strong_before:
+        strong = (
+            f"strong categories go from {rec.strong_before} to {rec.strong_after} of {n} "
+            f"({', '.join(rec.becomes_strong)} "
+            f"{'becomes' if len(rec.becomes_strong) == 1 else 'become'} strong)"
+        )
+    else:
+        strong = f"strong categories stay at {rec.strong_before} of {n}"
     text = (
-        f"Add {add}, drop {drop}: expected category wins go from "
-        f"{rec.expected_wins_before:.2f} to {rec.expected_wins_after:.2f} of "
-        f"{rec.counted_categories} ({rec.gain:+.2f})."
+        f"Add {add}, drop {drop}: {strong}; expected category wins go from "
+        f"{rec.expected_wins_before:.2f} to {rec.expected_wins_after:.2f} ({rec.gain:+.2f})."
     )
     if rec.gains:
         text += " Gains: " + "; ".join(rec.gains) + "."
@@ -160,46 +193,58 @@ def _changes(
 
 def recommend_swaps(
     roster: pd.DataFrame,
-    candidates: pd.DataFrame,
+    pool: pd.DataFrame,
     z: pd.DataFrame,
     punts: frozenset[str] = frozenset(),
     limit: int = LIMIT,
+    candidates: set[int] | None = None,
 ) -> list[Recommendation]:
-    """The best drop for each candidate, ranked by gain in expected category wins.
+    """The best drop for each player in ``pool``, ranked by strong categories, then wins.
 
-    ``z`` holds z-scores for every roster player and candidate. Only swaps that
-    gain at least MIN_GAIN are returned; an empty list means no candidate helps.
+    ``z`` holds z-scores for every roster player and every player in ``pool``.
+    ``candidates`` marks the players the user entered. Returns at most ``limit``
+    swaps, only ones that improve the roster; an empty list means none does.
     """
-    if roster.empty or candidates.empty:
+    pool = pool.drop(index=roster.index, errors="ignore")
+    if roster.empty or pool.empty:
         return []
-    n = len(roster)
-    base = {c: float(z.loc[roster.index, c].sum()) for c in CATEGORIES}
-    before = _shares(base, n)
-    wins_before = expected_wins(before, punts)
+    n, cats = len(roster), list(CATEGORIES)
+    counted = np.array([c not in punts for c in cats])
+    z_roster = z.loc[roster.index, cats].to_numpy()
+    z_pool = z.loc[pool.index, cats].to_numpy()
+    base = z_roster.sum(axis=0)
 
-    best: list[tuple[float, int, int, dict[str, float]]] = []
-    for add in candidates.index:
-        options = []
-        for drop in roster.index:
-            sums = {c: base[c] - z.at[drop, c] + z.at[add, c] for c in CATEGORIES}
-            after = _shares(sums, n)
-            options.append((expected_wins(after, punts), drop, after))
-        wins_after, drop, after = max(options, key=lambda o: o[0])
-        if wins_after - wins_before >= MIN_GAIN:
-            best.append((wins_after, add, drop, after))
-    best.sort(key=lambda b: -b[0])
+    before = dict(zip(cats, percentiles(base / math.sqrt(n)), strict=True))
+    strong_before, wins_before = strong_count(before, punts), expected_wins(before, punts)
+
+    # Every (add, drop) pair at once: shape (players in pool, roster players, categories).
+    shares = percentiles((base - z_roster[None, :, :] + z_pool[:, None, :]) / math.sqrt(n))
+    strong = ((shares >= STRONG_PERCENTILE) & counted).sum(axis=2)
+    wins = (shares * counted).sum(axis=2)
+    key = strong * (len(cats) + 1) + wins  # strong count first, then expected wins
+    best_drop = key.argmax(axis=1)
+    rows = np.arange(len(pool))
+    best_strong, best_wins = strong[rows, best_drop], wins[rows, best_drop]
+    improves = (best_strong > strong_before) | (
+        (best_strong == strong_before) & (best_wins - wins_before >= MIN_GAIN)
+    )
+    order = [i for i in np.argsort(-key[rows, best_drop], kind="stable") if improves[i]]
 
     recommendations = []
-    for wins_after, add, drop, after in best[:limit]:
-        swapped = pd.concat([roster.drop(index=drop), candidates.loc[[add]]])
+    for i in order[:limit]:
+        add, drop = pool.index[i], roster.index[best_drop[i]]
+        after = dict(zip(cats, shares[i, best_drop[i]], strict=True))
+        swapped = pd.concat([roster.drop(index=drop), pool.loc[[add]]])
         rec = Recommendation(
-            add=_player(candidates.loc[add]),
-            drop=_player(roster.loc[drop]),
+            add=_player(pool.loc[add], candidates or set()),
+            drop=_player(roster.loc[drop], candidates or set()),
+            strong_before=strong_before,
+            strong_after=int(best_strong[i]),
             expected_wins_before=round(wins_before, 3),
-            expected_wins_after=round(wins_after, 3),
-            counted_categories=len(CATEGORIES) - len(punts),
+            expected_wins_after=round(float(best_wins[i]), 3),
+            counted_categories=len(cats) - len(punts),
             changes=_changes(roster, swapped, before, after, punts),
         )
-        explain(rec, punts)
+        explain(rec)
         recommendations.append(rec)
     return recommendations

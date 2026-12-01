@@ -8,6 +8,7 @@ share of same-size rosters this one beats.
 
 import math
 
+import numpy as np
 import pandas as pd
 
 from chiron.categories import COUNTING, PERCENTAGES
@@ -25,6 +26,14 @@ def roster_score(z_sum: float, players: int) -> float:
 def percentile(score: float) -> float:
     """Estimated share of same-size rosters from the pool that this score beats."""
     return 0.5 * (1 + math.erf(score / math.sqrt(2)))
+
+
+_erf = np.frompyfunc(math.erf, 1, 1)
+
+
+def percentiles(scores: np.ndarray) -> np.ndarray:
+    """``percentile`` for an array of scores."""
+    return 0.5 * (1 + _erf(np.asarray(scores) / math.sqrt(2)).astype(float))
 
 
 def label_for(share: float) -> str:

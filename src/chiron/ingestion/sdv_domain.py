@@ -10,6 +10,7 @@ the next run. Each season is rebuilt in one transaction.
 """
 
 import logging
+import time
 from collections.abc import Iterator
 
 import pandas as pd
@@ -172,6 +173,8 @@ def sync_domain(session: Session, force: bool = False) -> dict[int, dict | str]:
         if not force and previous.get("snapshot_ids") == snapshot_ids:
             results[season] = "unchanged"
             continue
+        logger.info("Syncing season %s", season)
+        start = time.monotonic()
         counts = sync_season(session, season)
         seasons_state[str(season)] = {"snapshot_ids": snapshot_ids, "rows": counts}
         # Commits the season's rebuild together with the record of what it was built from.
@@ -181,6 +184,12 @@ def sync_domain(session: Session, force: bool = False) -> dict[int, dict | str]:
             status="completed",
             details={"mapping_version": MAPPING_VERSION, "seasons": seasons_state},
         )
-        logger.info("Synced season %s from snapshots %s: %s", season, snapshot_ids, counts)
+        logger.info(
+            "Synced season %s from snapshots %s in %.1fs: %s",
+            season,
+            snapshot_ids,
+            time.monotonic() - start,
+            counts,
+        )
         results[season] = counts
     return results

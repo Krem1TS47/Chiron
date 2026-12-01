@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from chiron.analysis.recommend import LIMIT, MAX_LIMIT
 from chiron.analysis.roster import MAX_PLAYERS, NoProjections, load_projections, summarize_roster
 from chiron.analysis.valuation import LeagueSettings
 from chiron.categories import CATEGORIES, PERCENTAGES, PROJECTED_STATS
@@ -117,17 +118,28 @@ class RosterRequest(BaseModel):
     punts: list[Literal[CATEGORIES]] = Field(
         default_factory=list, description="Categories you punt; left out of recommendations"
     )
+    limit: int = Field(default=LIMIT, ge=1, le=MAX_LIMIT, description="Recommendations to return")
+    source: Literal["all", "candidates"] = Field(
+        default="all", description="Recommend from all recent players, or only the candidates"
+    )
 
 
 @router.post("/analysis/roster")
 def analyze_roster(body: RosterRequest, db: Session = Depends(get_db)):
-    """Category summary for a roster, plus add/drop recommendations from the candidates."""
+    """Category summary for a roster, plus add/drop recommendations that add strong categories."""
     try:
         projections, run = load_projections(db)
     except NoProjections as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     settings = LeagueSettings(teams=body.teams, roster_size=body.roster_size)
     summary = summarize_roster(
-        projections, run, body.roster, body.candidates, settings, punts=list(body.punts)
+        projections,
+        run,
+        body.roster,
+        body.candidates,
+        settings,
+        punts=list(body.punts),
+        limit=body.limit,
+        source=body.source,
     )
     return summary.to_dict()

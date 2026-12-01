@@ -8,6 +8,7 @@ import argparse
 import logging
 import os
 import sys
+import time
 import uuid
 from datetime import date, datetime, timedelta, timezone
 
@@ -99,16 +100,31 @@ def build_projections(
     session: Session, as_of: date, season: str
 ) -> tuple[pd.DataFrame, dict, dict]:
     """Projections for each player, the method per stat, and the backtest summary."""
+    start = time.monotonic()
     logs = load_game_logs(session)
     if logs.empty:
         raise RuntimeError("No player game stats loaded; run chiron-load-sdv first")
-    history = add_targets(build_features(logs), logs)
-    backtest = run_backtest(history)
-    models = fit_models(history, backtest.methods)
+    logger.info("Loaded %d player games in %.1fs", len(logs), time.monotonic() - start)
 
+    start = time.monotonic()
+    history = add_targets(build_features(logs), logs)
+    logger.info("Built features for %d rows in %.1fs", len(history), time.monotonic() - start)
+
+    start = time.monotonic()
+    backtest = run_backtest(history)
+    logger.info("Backtest done in %.1fs: %s", time.monotonic() - start, backtest.methods)
+
+    start = time.monotonic()
+    models = fit_models(history, backtest.methods)
+    logger.info("Trained %d models in %.1fs", len(models), time.monotonic() - start)
+
+    start = time.monotonic()
     features = projection_features(logs, as_of, season)
     features = features.dropna(subset=[f"{s}_base" for s in STATS]).reset_index(drop=True)
     projected = project(features, models)
+    logger.info(
+        "Projected %d players as of %s in %.1fs", len(features), as_of, time.monotonic() - start
+    )
     projected.insert(0, "player_id", features["player_id"].astype(int))
     projected["games_season"] = features["games_season"].astype(int)
     projected["games_prev_season"] = features["games_prev"].astype(int)
@@ -127,7 +143,9 @@ def store_run(
     backtest: dict,
     report: ValidationReport,
 ) -> ProjectionRun:
+    start = time.monotonic()
     status = "completed" if report.ok else "rejected"
+    logger.info("Storing projection run (%s, %d players)", status, len(projected))
     run = ProjectionRun(
         run_id=run_id,
         as_of_date=as_of,
@@ -160,6 +178,7 @@ def store_run(
             )
         )
     session.commit()
+    logger.info("Stored projection run %s in %.1fs", run.id, time.monotonic() - start)
     return run
 
 
@@ -233,8 +252,6 @@ def main() -> None:
     session = get_session_factory()()
     try:
         run = run_projections(session, run_id, as_of, season)
-        for stat, summary in (run.backtest or {}).get("stats", {}).items():
-            logger.info("%s: %s", stat, summary)
     finally:
         session.close()
     if run.status != "completed":

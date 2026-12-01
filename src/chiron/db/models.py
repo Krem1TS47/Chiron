@@ -246,3 +246,22 @@ class PlayerProjection(Base):
     inputs: Mapped[dict[str, Any] | None] = mapped_column(JSON)
 
     run: Mapped["ProjectionRun"] = relationship(back_populates="projections")
+
+
+class SavedRoster(Base):
+    """A roster a visitor saved, tied to their browser by a random owner id in a cookie."""
+
+    __tablename__ = "saved_rosters"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    owner: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(60), nullable=False)
+    roster: Mapped[list[int]] = mapped_column(JSON, nullable=False)
+    candidates: Mapped[list[int]] = mapped_column(JSON, nullable=False)
+    teams: Mapped[int] = mapped_column(Integer, nullable=False)
+    roster_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    punts: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )

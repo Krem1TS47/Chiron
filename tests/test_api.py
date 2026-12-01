@@ -1,5 +1,5 @@
 from datetime import date
-from urllib.parse import unquote
+from urllib.parse import unquote, unquote_plus
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -278,3 +278,89 @@ def test_roster_page_shows_recommendations_and_makes_the_move():
     assert str(add) in roster and str(drop) not in roster
     assert str(add) not in location.split("candidates=")[1].split("&")[0].split(",")
     assert "punt=BLK" in location and "punt=FT%" in location
+
+
+def _save(c, ids, **fields):
+    form = {"roster": ",".join(map(str, ids)), "candidates": "", "teams": "4",
+            "roster_size": "10", "name": "My league", "action": "new", **fields}  # fmt: skip
+    return c.post("/roster/save", data=form, follow_redirects=False)
+
+
+def test_saved_rosters_belong_to_the_browser_that_saved_them():
+    ids = _seed_projections()
+    mine, other = TestClient(app), TestClient(app)
+
+    saved = _save(mine, ids[:3], punt="FT%")
+    assert saved.status_code == 303
+    assert "chiron_owner" in mine.cookies
+    location = unquote_plus(saved.headers["location"])
+    assert "saved=" in location and "Saved “My league”" in location and "punt=FT%" in location
+
+    home = mine.get("/")
+    assert "My league" in home.text and "FT%" in home.text
+    assert "My league" not in other.get("/").text  # another browser sees nothing
+    assert "No saved rosters yet" in other.get("/").text
+
+    saved_id = int(location.split("saved=")[1].split("&")[0])
+    page = mine.get("/roster", params={"roster": ",".join(map(str, ids[:3])), "saved": saved_id})
+    assert "Update saved roster" in page.text
+    # Another browser can't edit or delete it, even with the id.
+    assert "Update saved roster" not in other.get("/roster", params={"saved": saved_id}).text
+    other.post(f"/roster/saved/{saved_id}/delete")
+    assert "My league" in mine.get("/").text
+
+
+def test_saved_roster_updates_in_place_or_saves_as_new():
+    ids = _seed_projections()
+    c = TestClient(app)
+    first = unquote_plus(_save(c, ids[:3]).headers["location"])
+    saved_id = first.split("saved=")[1].split("&")[0]
+
+    _save(c, ids[:4], saved=saved_id, action="update", name="Renamed")
+    home = c.get("/").text
+    assert "Renamed" in home and "My league" not in home
+
+    _save(c, ids[:2], saved=saved_id, action="new", name="Second")
+    home = c.get("/").text
+    assert "Renamed" in home and "Second" in home
+
+    deleted = c.post(f"/roster/saved/{saved_id}/delete", follow_redirects=False)
+    assert deleted.status_code == 303 and "Deleted" in unquote_plus(deleted.headers["location"])
+    home = c.get("/").text
+    assert "Renamed" not in home and "Second" in home
+
+
+def test_saving_an_empty_roster_is_refused():
+    c = TestClient(app)
+    response = _save(c, [])
+    assert "Add at least one roster player" in unquote_plus(response.headers["location"])
+    assert "saved=" not in response.headers["location"]
+
+
+def test_api_recommendation_count_and_source():
+    ids = _seed_projections()
+    base = {"roster": ids[-10:], "candidates": ids[:2], "teams": 4, "roster_size": 10}
+    everyone = client.post("/api/v1/analysis/roster", json={**base, "limit": 3}).json()
+    assert everyone["recommendation_source"] == "all" and len(everyone["recommendations"]) == 3
+    assert everyone["searched_players"] == 50  # 60 seeded, minus the 10 rostered
+    mine = client.post("/api/v1/analysis/roster", json={**base, "source": "candidates"}).json()
+    assert mine["searched_players"] == 2
+    assert {r["add"]["player_id"] for r in mine["recommendations"]} <= set(ids[:2])
+    for bad in ({"limit": 0}, {"limit": 21}, {"source": "league"}):
+        assert client.post("/api/v1/analysis/roster", json={**base, **bad}).status_code == 422
+
+
+def test_roster_page_is_ordered_and_keeps_the_plan():
+    ids = _seed_projections()
+    params = {"roster": ",".join(map(str, ids[-10:])), "teams": 4, "roster_size": 10, "recs": 3}
+    page = client.get("/roster", params={**params, "punt": "FT%"}).text
+    sections = ["1. Your roster", "2. Current categories", "3. Choose your punts",
+                "4. Recommended players"]  # fmt: skip
+    positions = [page.index(s) for s in sections]
+    assert positions == sorted(positions)
+    assert page.count("Make this move") == 3
+    assert '<option value="3" selected>' in page
+    assert "Only my candidates" not in page  # no candidates entered, so no toggle
+
+    removed = client.get("/roster", params={**params, "remove": ids[-1]}, follow_redirects=False)
+    assert "recs=3" in removed.headers["location"]

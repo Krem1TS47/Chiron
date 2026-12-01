@@ -1,6 +1,8 @@
 import logging
+import re
+import secrets
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -8,10 +10,18 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from chiron.analysis.roster import MAX_PLAYERS, NoProjections, load_projections, summarize_roster
+from chiron.analysis.recommend import LIMIT, MAX_LIMIT
+from chiron.analysis.roster import (
+    ALL,
+    CANDIDATES,
+    MAX_PLAYERS,
+    NoProjections,
+    load_projections,
+    summarize_roster,
+)
 from chiron.analysis.valuation import LeagueSettings
 from chiron.categories import CATEGORIES
-from chiron.db.models import PipelineMetadata, Player
+from chiron.db.models import PipelineMetadata, Player, SavedRoster
 from chiron.db.session import get_db
 
 logger = logging.getLogger(__name__)
@@ -20,23 +30,75 @@ WEB_DIR = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(WEB_DIR / "templates"))
 router = APIRouter()
 
+# Saved rosters belong to a browser: a random id in this cookie, with no account.
+OWNER_COOKIE = "chiron_owner"
+OWNER_PATTERN = re.compile(r"[A-Za-z0-9_-]{20,64}")
+OWNER_MAX_AGE = 365 * 24 * 3600
+MAX_SAVED = 20
+NAME_LENGTH = 60
+
+
+def _owner(request: Request) -> str | None:
+    value = request.cookies.get(OWNER_COOKIE, "")
+    return value if OWNER_PATTERN.fullmatch(value) else None
+
+
+def _keep_owner(response, request: Request, owner: str):
+    """Set or refresh the owner cookie, so saved rosters last a year from the last save."""
+    https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+    response.set_cookie(
+        OWNER_COOKIE, owner, max_age=OWNER_MAX_AGE, httponly=True, samesite="lax", secure=https
+    )
+    return response
+
+
+def _saved_rosters(db: Session, owner: str | None) -> list[SavedRoster]:
+    if owner is None:
+        return []
+    stmt = (
+        select(SavedRoster)
+        .where(SavedRoster.owner == owner)
+        .order_by(SavedRoster.updated_at.desc(), SavedRoster.id.desc())
+    )
+    return list(db.scalars(stmt).all())
+
+
+def _owned(db: Session, owner: str | None, saved_id) -> SavedRoster | None:
+    if owner is None or saved_id is None:
+        return None
+    saved = db.get(SavedRoster, saved_id)
+    return saved if saved is not None and saved.owner == owner else None
+
+
+def _saved_url(saved: SavedRoster) -> str:
+    settings = LeagueSettings(teams=saved.teams, roster_size=saved.roster_size)
+    return _roster_url(saved.roster, saved.candidates, settings, saved.punts, saved=str(saved.id))
+
 
 @router.get("/", response_class=HTMLResponse)
-def home(request: Request, db: Session = Depends(get_db)):
+def home(request: Request, notice: str = "", db: Session = Depends(get_db)):
     player_count = 0
     pipelines: list[PipelineMetadata] = []
+    saved: list[SavedRoster] = []
     try:
         player_count = db.scalar(select(func.count()).select_from(Player)) or 0
         pipelines = list(
             db.scalars(select(PipelineMetadata).order_by(PipelineMetadata.pipeline_name)).all()
         )
+        saved = _saved_rosters(db, _owner(request))
     except Exception as exc:
         logger.warning("Home page DB failure: %s", exc)
 
     return templates.TemplateResponse(
         request,
         "index.html",
-        {"player_count": player_count, "pipelines": pipelines},
+        {
+            "player_count": player_count,
+            "pipelines": pipelines,
+            "saved": saved,
+            "saved_url": _saved_url,
+            "notice": notice,
+        },
     )
 
 
@@ -65,6 +127,14 @@ def _roster_url(
         *((k, v) for k, v in extra.items() if v),
     ]
     return "/roster?" + urlencode([(k, v) for k, v in params if v != ""])
+
+
+def _view(recs: int, source: str, candidates: list[int]) -> tuple[int, str, dict[str, str]]:
+    """How many recommendations and where from, cleaned, plus the URL params to keep them."""
+    recs = min(max(recs, 1), MAX_LIMIT)
+    source = CANDIDATES if source == CANDIDATES and candidates else ALL
+    params = {"recs": str(recs) if recs != LIMIT else "", "source": "" if source == ALL else source}
+    return recs, source, params
 
 
 def _player_label(row) -> str:
@@ -101,11 +171,20 @@ def roster_page(
     remove: int | None = None,
     swap: str = "",
     punt: list[str] = Query(default=[]),
+    saved: int | None = None,
+    recs: int = LIMIT,
+    source: str = ALL,
     error: str = "",
+    notice: str = "",
     db: Session = Depends(get_db),
 ):
-    """Enter a roster and candidates; the state lives in the URL, so it can be bookmarked."""
+    """Enter a roster and candidates; the state lives in the URL, so it can be bookmarked.
+
+    ``saved`` names the saved roster being edited, so it can be updated in place.
+    """
     settings = _settings(teams, roster_size)
+    saved_roster = _owned(db, _owner(request), saved)
+    saved_param = str(saved_roster.id) if saved_roster else ""
     roster_ids, candidate_ids = _ids(roster), _ids(candidates)
     punts = [c for c in CATEGORIES if c in punt]
     try:
@@ -139,12 +218,18 @@ def roster_page(
         if remove is not None:
             roster_ids = [i for i in roster_ids if i != remove]
             candidate_ids = [i for i in candidate_ids if i != remove]
+        *_, view = _view(recs, source, candidate_ids)
         return RedirectResponse(
-            _roster_url(roster_ids, candidate_ids, settings, punts, error=problem),
+            _roster_url(
+                roster_ids, candidate_ids, settings, punts, saved=saved_param, error=problem, **view
+            ),
             status_code=303,
         )
 
-    summary = summarize_roster(projections, run, roster_ids, candidate_ids, settings, punts)
+    recs, source, view = _view(recs, source, candidate_ids)
+    summary = summarize_roster(
+        projections, run, roster_ids, candidate_ids, settings, punts, limit=recs, source=source
+    )
     labels = sorted(_player_label(row) for row in projections.itertuples())
     return templates.TemplateResponse(
         request,
@@ -158,11 +243,92 @@ def roster_page(
             "error": error,
             "categories": CATEGORIES,
             "punts": punts,
+            "saved_roster": saved_roster,
+            "notice": notice,
+            "recs": recs,
+            "max_recs": MAX_LIMIT,
+            "source": source,
             "remove_url": lambda pid: _roster_url(
-                roster_ids, candidate_ids, settings, punts, remove=str(pid)
+                roster_ids,
+                candidate_ids,
+                settings,
+                punts,
+                saved=saved_param,
+                remove=str(pid),
+                **view,
             ),
             "swap_url": lambda add, drop: _roster_url(
-                roster_ids, candidate_ids, settings, punts, swap=f"{add}:{drop}"
+                roster_ids,
+                candidate_ids,
+                settings,
+                punts,
+                saved=saved_param,
+                swap=f"{add}:{drop}",
+                **view,
             ),
         },
     )
+
+
+async def _form(request: Request) -> dict[str, list[str]]:
+    """A urlencoded form body, parsed without needing python-multipart."""
+    return parse_qs((await request.body()).decode(), keep_blank_values=True)
+
+
+def _first(form: dict[str, list[str]], key: str, default: str = "") -> str:
+    return form.get(key, [default])[0]
+
+
+def _int(value: str, default: int) -> int:
+    return int(value) if value.strip().isdigit() else default
+
+
+@router.post("/roster/save")
+async def save_roster(request: Request, db: Session = Depends(get_db)):
+    """Save the roster on the page, or update the saved roster it came from."""
+    form = await _form(request)
+    owner = _owner(request) or secrets.token_urlsafe(24)
+    settings = _settings(_int(_first(form, "teams"), 12), _int(_first(form, "roster_size"), 13))
+    roster_ids = _ids(_first(form, "roster"))[:MAX_PLAYERS]
+    candidate_ids = [i for i in _ids(_first(form, "candidates")) if i not in roster_ids]
+    candidate_ids = candidate_ids[:MAX_PLAYERS]
+    punts = [c for c in CATEGORIES if c in form.get("punt", [])]
+    name = " ".join(_first(form, "name").split())[:NAME_LENGTH] or "Untitled roster"
+    existing = _owned(db, owner, _int(_first(form, "saved"), -1))
+    update = _first(form, "action") == "update" and existing is not None
+
+    *_, view = _view(_int(_first(form, "recs"), LIMIT), _first(form, "source"), candidate_ids)
+
+    def back(**extra):
+        saved = str(existing.id) if existing else ""
+        url = _roster_url(roster_ids, candidate_ids, settings, punts, saved=saved, **view, **extra)
+        return _keep_owner(RedirectResponse(url, status_code=303), request, owner)
+
+    if not roster_ids:
+        return back(error="Add at least one roster player before saving.")
+    if not update and len(_saved_rosters(db, owner)) >= MAX_SAVED:
+        return back(error=f"You can save up to {MAX_SAVED} rosters; delete one on the home page.")
+
+    target = existing if update else SavedRoster(owner=owner)
+    target.name = name
+    target.roster = roster_ids
+    target.candidates = candidate_ids
+    target.teams = settings.teams
+    target.roster_size = settings.roster_size
+    target.punts = punts
+    db.add(target)
+    db.commit()
+    existing = target
+    return back(notice=f"Saved “{name}”.")
+
+
+@router.post("/roster/saved/{saved_id}/delete")
+def delete_roster(saved_id: int, request: Request, db: Session = Depends(get_db)):
+    saved = _owned(db, _owner(request), saved_id)
+    notice = ""
+    if saved is not None:
+        notice = f"Deleted “{saved.name}”."
+        db.delete(saved)
+        db.commit()
+    url = "/?" + urlencode({"notice": notice}) if notice else "/"
+    return RedirectResponse(url, status_code=303)

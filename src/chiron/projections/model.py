@@ -6,6 +6,8 @@ if it beats the baseline on games after the backtest cutoff by at least
 explain and harder to break.
 """
 
+import logging
+import time
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -14,6 +16,8 @@ from sklearn.ensemble import HistGradientBoostingRegressor
 
 from chiron.categories import PERCENTAGES
 from chiron.projections.features import FEATURES, STATS
+
+logger = logging.getLogger(__name__)
 
 # Bump when features, targets or model settings change.
 MODEL_VERSION = 1
@@ -112,12 +116,28 @@ def run_backtest(rows: pd.DataFrame) -> Backtest:
     train, test, cutoff = time_split(rows) if len(rows) else (rows, rows, None)
     result = Backtest(cutoff, len(train), len(test))
     enough = len(train) >= MIN_TRAIN_ROWS and len(test) >= MIN_TEST_ROWS
+    if enough:
+        logger.info(
+            "Backtest: training on %d rows, testing on %d from %s",
+            len(train),
+            len(test),
+            cutoff.date(),
+        )
+    else:
+        logger.info(
+            "Backtest skipped: %d train and %d test rows (need %d and %d); using the baseline",
+            len(train),
+            len(test),
+            MIN_TRAIN_ROWS,
+            MIN_TEST_ROWS,
+        )
 
     predictions = {}
     for s in STATS:
         if not enough:
             result.stats[s] = {"method": "baseline", "reason": "not enough history to backtest"}
             continue
+        start = time.monotonic()
         target = f"target_{s}"
         model = StatModel.fit(train, s)
         predictions[s] = {
@@ -133,6 +153,15 @@ def run_backtest(rows: pd.DataFrame) -> Backtest:
             "model_mae": round(model_mae, 4),
             "improvement": round(1 - model_mae / baseline_mae, 4) if baseline_mae else 0.0,
         }
+        logger.info(
+            "Backtest %s: baseline MAE %.4f, model MAE %.4f (%+.1f%%) -> %s in %.1fs",
+            s,
+            baseline_mae,
+            model_mae,
+            100 * result.stats[s]["improvement"],
+            result.stats[s]["method"],
+            time.monotonic() - start,
+        )
 
     if enough:
         for category, pair in PERCENTAGES.items():
@@ -160,12 +189,27 @@ def _choose_pair(result: Backtest, category: str, pair, predictions: dict, test)
         "baseline_mae": round(errors["baseline"], 4),
         "model_mae": round(errors["model"], 4),
     }
+    logger.info(
+        "Backtest %s: baseline MAE %.4f, model MAE %.4f -> %s for %s",
+        category,
+        errors["baseline"],
+        errors["model"],
+        method,
+        " and ".join(pair),
+    )
 
 
 def fit_models(rows: pd.DataFrame, methods: dict[str, str]) -> dict[str, StatModel]:
     """Refit the chosen models on every usable row, now including the backtest period."""
     rows = usable_rows(rows)
-    return {s: StatModel.fit(rows, s) for s, method in methods.items() if method == "model"}
+    models = {}
+    for s, method in methods.items():
+        if method != "model":
+            continue
+        start = time.monotonic()
+        models[s] = StatModel.fit(rows, s)
+        logger.info("Trained %s on %d rows in %.1fs", s, len(rows), time.monotonic() - start)
+    return models
 
 
 def project(features: pd.DataFrame, models: dict) -> pd.DataFrame:

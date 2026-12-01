@@ -7,6 +7,49 @@
         <a href="/roster">Enter your roster</a> to see your strong, neutral and punt categories.</p>
 </section>
 
+{% if notice %}<p class="notice">{{ notice }}</p>{% endif %}
+
+<section>
+    <h2>Your rosters</h2>
+    {% if saved %}
+    <table class="saved">
+        <thead>
+            <tr>
+                <th>Name</th>
+                <th class="num">Players</th>
+                <th class="num">Candidates</th>
+                <th>League</th>
+                <th>Punts</th>
+                <th>Updated</th>
+                <th></th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for r in saved %}
+            <tr>
+                <td><a href="{{ saved_url(r) }}">{{ r.name }}</a></td>
+                <td class="num">{{ r.roster|length }}</td>
+                <td class="num">{{ r.candidates|length }}</td>
+                <td>{{ r.teams }} teams × {{ r.roster_size }}</td>
+                <td>{{ r.punts|join(", ") or "—" }}</td>
+                <td>{{ r.updated_at.strftime("%Y-%m-%d") if r.updated_at else "—" }}</td>
+                <td>
+                    <form method="post" action="/roster/saved/{{ r.id }}/delete" class="inline">
+                        <button type="submit" class="link">Delete</button>
+                    </form>
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p class="empty">No saved rosters yet. Build one on the <a href="/roster">Roster page</a> and
+        press Save roster.</p>
+    {% endif %}
+    <p class="muted">Saved rosters are kept for this browser only, with no account. Clearing
+        cookies loses them; the roster page link still works on any device.</p>
+</section>
+
 <section>
     <h2>Data</h2>
     <p>{{ player_count }} players loaded.</p>
