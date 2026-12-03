@@ -252,11 +252,14 @@ def main() -> None:
     session = get_session_factory()()
     try:
         run = run_projections(session, run_id, as_of, season)
+        # Read before close: the metadata commit expires run, and a closed
+        # session can't reload it.
+        status, projection_run_id, players = run.status, run.id, run.details["players"]
     finally:
         session.close()
-    if run.status != "completed":
+    if status != "completed":
         sys.exit(1)
-    logger.info("Stored projection run %s for %s players", run.id, run.details["players"])
+    logger.info("Stored projection run %s for %s players", projection_run_id, players)
 
 
 if __name__ == "__main__":
